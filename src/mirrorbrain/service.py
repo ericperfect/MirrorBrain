@@ -1,0 +1,546 @@
+"""Unified MirrorBrain application service shared by MCP tools and CLI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from mirrorbrain.auth import AuditLogger, get_current_policy, timed_call
+from mirrorbrain.config import MirrorBrainConfig
+from mirrorbrain.indexer import VaultIndexer
+from mirrorbrain.models import TokenPolicy
+from mirrorbrain.scanner import SecretGuard
+from mirrorbrain.search import SearchEngine, create_scorer
+from mirrorbrain.vault import (
+    init_vault_structure,
+    now_iso,
+    parse_document_file,
+    render_markdown,
+    resolve_target_rel_path,
+    slugify,
+    update_or_append_section,
+    write_text_atomic,
+)
+from mirrorbrain.versioning import GitVersionManager
+
+
+class MirrorBrainService:
+    """Orchestrates Vault, Indexer, SearchEngine, Git versioning, SecretGuard, and AuditLogger."""
+
+    def __init__(self, config: MirrorBrainConfig, vault_root: Path) -> None:
+        self.config = config
+        self.vault_root = vault_root.resolve()
+        init_vault_structure(self.vault_root, with_samples=False)
+
+        self.git = GitVersionManager(
+            self.vault_root,
+            auto_commit=config.git.auto_commit,
+            author_name=config.git.author_name,
+            author_email=config.git.author_email,
+        )
+        self.git.ensure_repo()
+
+        self.indexer = VaultIndexer(self.vault_root)
+        self.indexer.sync_diff()
+
+        self.guard = SecretGuard(mode=config.secret_guard.mode)
+        self.audit = AuditLogger(self.vault_root / ".mirrorbrain" / "audit.sqlite")
+        self.search_engine = SearchEngine(
+            self.indexer,
+            scorer=create_scorer(config.retrieval.scorer),
+            default_brief_tokens=config.retrieval.default_brief_tokens,
+            default_search_tokens=config.retrieval.default_search_tokens,
+            default_read_tokens=config.retrieval.default_read_tokens,
+        )
+
+    def _policy(self, policy: TokenPolicy | None) -> TokenPolicy:
+        return policy or get_current_policy()
+
+    def brief(
+        self,
+        *,
+        domain: str | None = None,
+        project: str | None = None,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+        res = self.search_engine.build_brief(pol, domain=domain, project=project)
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_brief",
+            args={"domain": domain, "project": project},
+            status="ok",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+        return res
+
+    def lookup(
+        self,
+        *,
+        action: str = "list",
+        alias: str | None = None,
+        resource_type: str | None = None,
+        domain: str | None = None,
+        project: str | None = None,
+        path_prefix: str | None = None,
+        include_history: bool = False,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+        res = self.search_engine.lookup(
+            pol,
+            action=action,
+            alias=alias,
+            resource_type=resource_type,
+            domain=domain,
+            project=project,
+            path_prefix=path_prefix,
+            include_history=include_history,
+        )
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_lookup",
+            args={
+                "action": action,
+                "alias": alias,
+                "resource_type": resource_type,
+                "domain": domain,
+                "project": project,
+                "path_prefix": path_prefix,
+            },
+            status="ok",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+        return res
+
+    def search(
+        self,
+        *,
+        queries: list[str],
+        categories: list[str] | None = None,
+        path_prefix: str | None = None,
+        tags: list[str] | None = None,
+        domain: str | None = None,
+        project: str | None = None,
+        types: list[str] | None = None,
+        include_history: bool = False,
+        limit: int = 8,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+        res = self.search_engine.search(
+            pol,
+            queries=queries,
+            categories=categories,
+            path_prefix=path_prefix,
+            tags=tags,
+            domain=domain,
+            project=project,
+            types=types,
+            include_history=include_history,
+            limit=limit,
+        )
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_search",
+            args={
+                "queries": queries,
+                "categories": categories,
+                "path_prefix": path_prefix,
+                "tags": tags,
+                "domain": domain,
+                "project": project,
+                "types": types,
+            },
+            status="ok",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+        return res
+
+    def read(
+        self,
+        *,
+        ids: list[str],
+        section: str | None = None,
+        max_tokens: int | None = None,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+        res = self.search_engine.read_documents(pol, ids=ids, section=section, max_tokens=max_tokens)
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_read",
+            args={"ids": ids, "section": section},
+            status="ok",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+        return res
+
+    def write(
+        self,
+        *,
+        action: str = "create",
+        id: str | None = None,
+        title: str | None = None,
+        content: str = "",
+        doc_type: str | None = None,
+        domain: str = "all",
+        project: str | None = None,
+        category: str | None = None,
+        section: str | None = None,
+        aliases: list[str] | None = None,
+        tags: list[str] | None = None,
+        summary: str | None = None,
+        meta: dict[str, Any] | None = None,
+        brief: bool | None = None,
+        supersedes: str | None = None,
+        reason: str | None = None,
+        allow_secrets: bool = False,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+
+        if not pol.has_permission("write"):
+            return {"ok": False, "error": "Write permission denied for this token."}
+        if not pol.can_access_domain(domain):
+            return {"ok": False, "error": f"Token is not allowed to write to domain '{domain}'."}
+
+        # 1. Secret Guard evaluation on content + meta
+        scan_blob = f"{title or ''}\n{content}\n{json.dumps(meta or {}, ensure_ascii=False)}"
+        allowed, findings, guard_msg = self.guard.evaluate(scan_blob, allow_secrets=allow_secrets)
+        if not allowed:
+            self.audit.log(
+                token_name=pol.name,
+                tool="mirror_write",
+                args={"action": action, "id": id, "title": title},
+                status="blocked_secret_guard",
+                duration_ms=(timed_call() - t0) * 1000,
+            )
+            return {
+                "ok": False,
+                "blocked_by": "secret_guard",
+                "message": guard_msg,
+                "findings": [f.model_dump() for f in findings],
+            }
+
+        ts = now_iso()
+        touched_rel_paths: list[str] = []
+
+        # Resolve existing document if updating / appending / deprecating / superseding
+        existing_row: dict[str, Any] | None = None
+        if id:
+            existing_row = self.indexer.get_doc_row(id)
+            if existing_row is None:
+                resolved = self.indexer.resolve_alias(id, include_history=True)
+                existing_row = resolved[0] if resolved else None
+
+        if action == "deprecate":
+            if not existing_row:
+                return {"ok": False, "error": f"Document '{id}' not found for deprecate."}
+            file_path = self.vault_root / existing_row["rel_path"]
+            rec = parse_document_file(self.vault_root, file_path)
+            fm = dict(rec.raw_frontmatter)
+            fm.setdefault("id", rec.id)
+            fm.setdefault("type", rec.doc_type)
+            fm.setdefault("title", rec.title)
+            fm["status"] = "deprecated"
+            fm["version"] = rec.version + 1
+            fm["updated_at"] = ts
+            if reason:
+                fm["deprecated_reason"] = reason
+            write_text_atomic(file_path, render_markdown(fm, rec.body))
+            self.indexer.index_file(file_path)
+            touched_rel_paths.append(existing_row["rel_path"])
+            commit_msg = f"mirror({rec.domain}/{rec.doc_type}): deprecate {rec.id} v{fm['version']} [token={pol.name}]"
+            if reason:
+                commit_msg += f" - {reason}"
+            commit_hash = self.git.commit_paths(touched_rel_paths, commit_msg)
+            self.audit.log(
+                token_name=pol.name,
+                tool="mirror_write",
+                args={"action": action, "id": rec.id},
+                status="ok",
+                duration_ms=(timed_call() - t0) * 1000,
+            )
+            return {"ok": True, "action": "deprecate", "id": rec.id, "version": fm["version"], "git_commit": commit_hash}
+
+        if action in ("update", "append_section"):
+            if not existing_row:
+                return {"ok": False, "error": f"Document '{id}' not found for {action}."}
+            if not pol.can_access_domain(existing_row["domain"]):
+                return {"ok": False, "error": "Domain access denied for target document."}
+            file_path = self.vault_root / existing_row["rel_path"]
+            rec = parse_document_file(self.vault_root, file_path)
+            fm = dict(rec.raw_frontmatter)
+            fm["id"] = rec.id
+            fm["type"] = doc_type or rec.doc_type
+            fm["title"] = title or rec.title
+            fm["domain"] = fm.get("domain") or rec.domain
+            if project is not None:
+                fm["project"] = project
+            if aliases:
+                merged_aliases = list(dict.fromkeys([*(fm.get("aliases") or []), *aliases]))
+                fm["aliases"] = merged_aliases
+            if tags is not None:
+                fm["tags"] = tags
+            if summary is not None:
+                fm["summary"] = summary
+            if brief is not None:
+                fm["brief"] = brief
+            if meta:
+                cur_meta = dict(fm.get("meta") or {})
+                cur_meta.update(meta)
+                fm["meta"] = cur_meta
+            fm["status"] = "active"
+            fm["version"] = rec.version + 1
+            fm["updated_at"] = ts
+
+            if section:
+                new_body = update_or_append_section(
+                    rec.body, section, content, append=(action == "append_section")
+                )
+            elif action == "append_section":
+                new_body = f"{rec.body.rstrip()}\n\n{content.strip()}\n"
+            else:
+                new_body = content if content.strip() else rec.body
+
+            write_text_atomic(file_path, render_markdown(fm, new_body))
+            self.indexer.index_file(file_path)
+            touched_rel_paths.append(existing_row["rel_path"])
+            commit_msg = f"mirror({fm['domain']}/{fm['type']}): {action} {rec.id} v{fm['version']} [token={pol.name}]"
+            if reason:
+                commit_msg += f" - {reason}"
+            commit_hash = self.git.commit_paths(touched_rel_paths, commit_msg)
+            self.audit.log(
+                token_name=pol.name,
+                tool="mirror_write",
+                args={"action": action, "id": rec.id, "section": section},
+                status="ok",
+                duration_ms=(timed_call() - t0) * 1000,
+            )
+            res: dict[str, Any] = {
+                "ok": True,
+                "action": action,
+                "id": rec.id,
+                "rel_path": existing_row["rel_path"],
+                "version": fm["version"],
+                "git_commit": commit_hash,
+            }
+            if guard_msg:
+                res["warning"] = guard_msg
+            return res
+
+        # action == "create" or "supersede"
+        if not title:
+            return {"ok": False, "error": "title is required for create/supersede."}
+
+        # Optional conflict detection on create
+        conflicts: list[dict[str, Any]] = []
+        if action == "create":
+            probe_hits = self.search_engine.search(
+                pol, queries=[title], domain=domain, limit=3
+            )["results"]
+            for h in probe_hits:
+                if h["score"] >= 30.0:
+                    conflicts.append({"id": h["id"], "title": h["title"], "summary": h["summary"]})
+
+        target_old_id = supersedes or (id if action == "supersede" else None)
+        old_row = self.indexer.get_doc_row(target_old_id) if target_old_id else None
+        if action == "supersede" and not old_row and target_old_id:
+            resolved = self.indexer.resolve_alias(target_old_id, include_history=True)
+            old_row = resolved[0] if resolved else None
+        if action == "supersede" and not old_row:
+            return {"ok": False, "error": f"Old document '{target_old_id}' not found to supersede."}
+
+        effective_type = doc_type or (old_row["doc_type"] if old_row else "knowledge")
+        effective_domain = domain or (old_row["domain"] if old_row else "life")
+        effective_project = project or (old_row["project"] if old_row else None)
+        first_alias = aliases[0] if aliases else None
+
+        rel_path = resolve_target_rel_path(
+            doc_type=effective_type,
+            title=title,
+            domain=effective_domain,
+            project=effective_project,
+            alias=first_alias,
+            category=category,
+        )
+        file_path = self.vault_root / rel_path
+        # Avoid silent overwrite if creating a brand-new note whose slug already exists
+        if file_path.exists():
+            stem = file_path.stem
+            suffix_num = 2
+            while file_path.exists():
+                file_path = file_path.with_name(f"{stem}-v{suffix_num}.md")
+                suffix_num += 1
+            rel_path = file_path.relative_to(self.vault_root).as_posix()
+
+        new_id = (
+            id
+            if (id and action == "create" and self.indexer.get_doc_row(id) is None)
+            else slugify(rel_path[:-3].replace("/", "-"))
+        )
+        new_version = (int(old_row["version"]) + 1) if old_row else 1
+
+        fm: dict[str, Any] = {
+            "id": new_id,
+            "type": effective_type,
+            "title": title,
+            "domain": effective_domain,
+            "status": "active",
+            "version": new_version,
+            "updated_at": ts,
+        }
+        if aliases:
+            fm["aliases"] = aliases
+        if effective_project:
+            fm["project"] = effective_project
+        if summary:
+            fm["summary"] = summary
+        if brief is not None:
+            fm["brief"] = brief
+        if tags:
+            fm["tags"] = tags
+        if meta:
+            fm["meta"] = meta
+        if old_row:
+            fm["supersedes"] = old_row["id"]
+
+        body_text = content.strip()
+        if not body_text.startswith("# "):
+            body_text = f"# {title}\n\n{body_text}" if body_text else f"# {title}\n"
+
+        write_text_atomic(file_path, render_markdown(fm, body_text))
+        self.indexer.index_file(file_path)
+        touched_rel_paths.append(rel_path)
+
+        # Mark old document as superseded and wire bidirectional link
+        if old_row:
+            old_path = self.vault_root / old_row["rel_path"]
+            if old_path.exists():
+                old_rec = parse_document_file(self.vault_root, old_path)
+                old_fm = dict(old_rec.raw_frontmatter)
+                old_fm["id"] = old_rec.id
+                old_fm["type"] = old_rec.doc_type
+                old_fm["title"] = old_rec.title
+                old_fm["status"] = "superseded"
+                old_fm["superseded_by"] = new_id
+                old_fm["updated_at"] = ts
+                write_text_atomic(old_path, render_markdown(old_fm, old_rec.body))
+                self.indexer.index_file(old_path)
+                touched_rel_paths.append(old_row["rel_path"])
+
+        commit_msg = f"mirror({effective_domain}/{effective_type}): {action} {new_id} v{new_version} [token={pol.name}]"
+        if reason:
+            commit_msg += f" - {reason}"
+        commit_hash = self.git.commit_paths(touched_rel_paths, commit_msg)
+
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_write",
+            args={"action": action, "id": new_id, "rel_path": rel_path},
+            status="ok",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+
+        out: dict[str, Any] = {
+            "ok": True,
+            "action": action,
+            "id": new_id,
+            "rel_path": rel_path,
+            "version": new_version,
+            "git_commit": commit_hash,
+        }
+        if old_row:
+            out["superseded_id"] = old_row["id"]
+        if conflicts:
+            out["similar_existing"] = conflicts
+            out["hint"] = "Similar active notes exist; consider action='supersede' if this replaces an older fact."
+        if guard_msg:
+            out["warning"] = guard_msg
+        return out
+
+    def history(
+        self,
+        *,
+        id: str,
+        action: str = "log",
+        target_commit: str | None = None,
+        limit: int = 10,
+        policy: TokenPolicy | None = None,
+    ) -> dict[str, Any]:
+        pol = self._policy(policy)
+        t0 = timed_call()
+
+        row = self.indexer.get_doc_row(id)
+        if row is None:
+            resolved = self.indexer.resolve_alias(id, include_history=True)
+            row = resolved[0] if resolved else None
+        if row is None:
+            return {"ok": False, "error": f"Document '{id}' not found."}
+        if not pol.can_access_domain(row["domain"]):
+            return {"ok": False, "error": "Domain access denied."}
+
+        rel_path = row["rel_path"]
+        if action == "log":
+            entries = self.git.file_log(rel_path, limit=limit)
+            res = {
+                "ok": True,
+                "id": row["id"],
+                "rel_path": rel_path,
+                "status": row["status"],
+                "version": row["version"],
+                "supersedes": row["supersedes"],
+                "superseded_by": row["superseded_by"],
+                "commits": [e.model_dump() for e in entries],
+            }
+        elif action == "diff":
+            diff_text = self.git.file_diff(rel_path, target_commit=target_commit)
+            res = {
+                "ok": True,
+                "id": row["id"],
+                "rel_path": rel_path,
+                "diff": diff_text or "(no diff available)",
+            }
+        elif action == "revert":
+            if not pol.has_permission("write"):
+                return {"ok": False, "error": "Write permission required to revert."}
+            if not target_commit:
+                log = self.git.file_log(rel_path, limit=2)
+                if len(log) < 2:
+                    return {"ok": False, "error": "No previous commit available to revert to."}
+                target_commit = log[1].commit
+            old_content = self.git.show_file_at(rel_path, target_commit)
+            if old_content is None:
+                return {"ok": False, "error": f"Could not load {rel_path} at commit '{target_commit}'."}
+            file_path = self.vault_root / rel_path
+            write_text_atomic(file_path, old_content)
+            self.indexer.index_file(file_path)
+            commit_hash = self.git.commit_paths(
+                [rel_path],
+                f"mirror({row['domain']}/{row['doc_type']}): revert {row['id']} to {target_commit[:7]} [token={pol.name}]",
+            )
+            res = {
+                "ok": True,
+                "action": "revert",
+                "id": row["id"],
+                "reverted_to": target_commit,
+                "git_commit": commit_hash,
+            }
+        else:
+            res = {"ok": False, "error": f"Unsupported history action: {action}"}
+
+        self.audit.log(
+            token_name=pol.name,
+            tool="mirror_history",
+            args={"id": row["id"], "action": action, "target_commit": target_commit},
+            status="ok" if res.get("ok") else "error",
+            duration_ms=(timed_call() - t0) * 1000,
+        )
+        return res

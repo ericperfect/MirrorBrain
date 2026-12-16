@@ -1,0 +1,454 @@
+"""FastMCP Streamable HTTP & stdio server with dynamic trigger-word gating."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Annotated, Any
+
+import uvicorn
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from mirrorbrain import __version__
+from mirrorbrain.auth import BearerAuthMiddleware
+from mirrorbrain.config import TriggerPolicyConfig
+from mirrorbrain.service import MirrorBrainService
+from mirrorbrain.watcher import VaultWatcher
+
+logger = logging.getLogger("mirrorbrain.mcp")
+
+FIXED_VAULT_SCHEMA_GUIDE = (
+    "FIXED VAULT SCHEMA (5 top-level buckets; subdirectories inside each are free-form):\n"
+    "- 01_me: Owner's identity, habits, boundaries, current focus "
+    "(ONLY brief:true files auto-load in mirror_brief; private health/finance stay brief:false).\n"
+    "- 02_people: Family, colleagues, contacts (allergies, roles, preferences; NEVER mix with 01_me).\n"
+    "- 03_projects: Active/archived endeavors flat under 03_projects/<proj>/ "
+    "(_project.md rules override 01_me habits; distinguish work/side/self via domain & tags).\n"
+    "- 04_assets: Concrete machines, servers, repos, services, URLs, tools "
+    "(prefer mirror_lookup for exact zero-hallucination retrieval).\n"
+    "- 05_knowledge: Reusable SOPs, troubleshooting notes, methodology, ideas "
+    "(searched on-demand via mirror_search; excluded from mirror_brief index_map)."
+)
+
+
+def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = False) -> str:
+    """Render concise trigger-gating prefix injected into MCP tool descriptions."""
+    kws = ", ".join(policy.write_keywords if is_write else policy.keywords)
+    if policy.mode == "strict":
+        return (
+            f"TRIGGER-GATED (strict): ONLY call if user explicitly mentions [{kws}]. "
+            "NEVER call for general Q&A. "
+        )
+    if policy.mode == "balanced":
+        if is_write:
+            return (
+                f"TRIGGER-GATED (balanced): ONLY call when user asks to save/remember "
+                f"(e.g. [{kws}]) or confirms updating personal/project knowledge. "
+            )
+        return (
+            f"TRIGGER-GATED (balanced): Call ONLY when user mentions [{kws}] OR refers to "
+            "a known personal person/project/asset from mirror_brief. NEVER call for general Q&A. "
+        )
+    return ""
+
+
+def build_server_instructions(policy: TriggerPolicyConfig) -> str:
+    """Generate dynamic MCP server handshake instructions from config.trigger_policy."""
+    kws = ", ".join(policy.keywords)
+    wkws = ", ".join(policy.write_keywords)
+
+    if policy.bootstrap_brief == "always":
+        boot_line = (
+            "BOOTSTRAP: At the start of every new conversation, call `mirror_brief` ONCE to load "
+            "the user's compact Cloud AGENTS.md (persona, rules, now.md, and alias map). Do not call it twice."
+        )
+    elif policy.bootstrap_brief == "on_work_task":
+        boot_line = (
+            "BOOTSTRAP: On the first turn of a coding, project, server, or personal/family task, "
+            "call `mirror_brief` ONCE to load the user's Cloud AGENTS.md. Skip for casual/general Q&A."
+        )
+    else:
+        boot_line = (
+            "BOOTSTRAP (manual): Stay completely silent until the user explicitly mentions a trigger keyword."
+        )
+
+    if policy.mode == "strict":
+        gate_line = (
+            f"STRICT TRIGGER GATE: Do NOT invoke mirror_lookup, mirror_search, mirror_read, or mirror_history "
+            f"unless the user explicitly mentions one of [{kws}]. Only invoke mirror_write on [{wkws}]."
+        )
+    elif policy.mode == "balanced":
+        gate_line = (
+            f"BALANCED TRIGGER GATE: Invoke deep tools ONLY when the user mentions [{kws}] or references "
+            f"specific people/projects/assets listed in mirror_brief's index_map. Write only on [{wkws}]."
+        )
+    else:
+        gate_line = "AUTO MODE: Use tools judiciously only when personal context genuinely helps."
+
+    return (
+        "MirrorBrain is the user's private Obsidian-backed digital mirror.\n"
+        f"{FIXED_VAULT_SCHEMA_GUIDE}\n"
+        f"{boot_line}\n"
+        f"{gate_line}\n"
+        "PROGRESSIVE DISCLOSURE: Prefer mirror_lookup for exact people/servers/projects; "
+        "use mirror_search for summaries, then mirror_read with a specific `section` to minimize tokens."
+    )
+
+
+def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
+    """Generate dynamic descriptions for all 6 MirrorBrain MCP tools."""
+    read_gate = build_trigger_gate_prefix(policy, is_write=False)
+    write_gate = build_trigger_gate_prefix(policy, is_write=True)
+    kws = ", ".join(policy.keywords)
+
+    if policy.bootstrap_brief == "manual":
+        brief_desc = (
+            f"TRIGGER-GATED: Load compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
+            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens) "
+            f"ONLY when user mentions [{kws}]."
+        )
+    else:
+        brief_desc = (
+            f"Load user's compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
+            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens). "
+            f"Call ONCE per session ({policy.bootstrap_brief}) or when user mentions [{kws}]."
+        )
+
+    return {
+        "mirror_brief": brief_desc,
+        "mirror_lookup": (
+            f"{read_gate}Exact zero-hallucination lookup by alias/type/project "
+            "(action: list | get | trace_project) for 02_people, 03_projects, and 04_assets (servers/repos/tools)."
+        ),
+        "mirror_search": (
+            f"{read_gate}Chinese/English SAG2 2-hop search across all 5 buckets (especially 05_knowledge SOPs & "
+            "linked notes) returning compact summaries and section lists (<=1000 tokens). "
+            "Follow with mirror_read(section=...) for details."
+        ),
+        "mirror_read": (
+            f"{read_gate}Read specific document(s) or a single ## section by ID/alias with strict token caps."
+        ),
+        "mirror_write": (
+            f"{write_gate}Create, update, append_section, supersede old facts, or deprecate a note in the "
+            "appropriate fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge) "
+            "with Secret Guard + automatic Git commit. "
+            "Before creating a new card (action='create'), call "
+            "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
+            "exact Markdown & meta template in _templates/ (or mirror_lookup(resource_type='template') "
+            "to discover custom templates)."
+        ),
+        "mirror_history": (
+            f"{read_gate}Inspect Git version log, view unified diff, or revert a note to an earlier commit."
+        ),
+    }
+
+
+def _to_json(data: dict[str, Any]) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+def create_fastmcp(service: MirrorBrainService) -> MCPServer:
+    """Create and wire the 6-tool MCPServer (mcp v2) with dynamic trigger-word descriptions."""
+    tp = service.config.trigger_policy
+    instructions = build_server_instructions(tp)
+    descs = build_tool_descriptions(tp)
+
+    mcp = MCPServer(
+        name="MirrorBrain",
+        title="MirrorBrain",
+        version=__version__,
+        instructions=instructions,
+    )
+
+    @mcp.tool(name="mirror_brief", description=descs["mirror_brief"])
+    def mirror_brief(
+        domain: str | None = None,
+        project: str | None = None,
+    ) -> str:
+        return _to_json(service.brief(domain=domain, project=project))
+
+    @mcp.tool(name="mirror_lookup", description=descs["mirror_lookup"])
+    def mirror_lookup(
+        action: Annotated[
+            str,
+            Field(description="list | get | trace_project"),
+        ] = "list",
+        alias: Annotated[
+            str | None,
+            Field(description="Exact alias, name, or colloquial term (e.g. 'dev-box', '公司电脑', '我爸')."),
+        ] = None,
+        resource_type: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional hard filter by doc_type (person | project | server | service | asset | knowledge) "
+                    "or fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge)."
+                )
+            ),
+        ] = None,
+        domain: Annotated[
+            str | None,
+            Field(description="Optional hard domain filter: work | side | self | family (always retains 'all')."),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(description="Optional project slug filter (e.g. 'order-service', 'my-app')."),
+        ] = None,
+        path_prefix: Annotated[
+            str | None,
+            Field(description="Optional vault-relative folder prefix filter (e.g. '04_assets', '03_projects/my-app')."),
+        ] = None,
+        include_history: bool = False,
+    ) -> str:
+        return _to_json(
+            service.lookup(
+                action=action,
+                alias=alias,
+                resource_type=resource_type,
+                domain=domain,
+                project=project,
+                path_prefix=path_prefix,
+                include_history=include_history,
+            )
+        )
+
+    @mcp.tool(name="mirror_search", description=descs["mirror_search"])
+    def mirror_search(
+        queries: Annotated[
+            list[str],
+            Field(description="One or more Chinese/English search queries."),
+        ],
+        categories: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Optional hard filter restricting results (including 2-hop) to specific fixed buckets: "
+                    "01_me | 02_people | 03_projects | 04_assets | 05_knowledge."
+                )
+            ),
+        ] = None,
+        path_prefix: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Optional hard filter by vault-relative subfolder path "
+                    "(e.g. '05_knowledge/sql', '03_projects/my-app')."
+                )
+            ),
+        ] = None,
+        tags: Annotated[
+            list[str] | None,
+            Field(description="Optional hard filter matching documents with any of these tags (without '#')."),
+        ] = None,
+        domain: Annotated[
+            str | None,
+            Field(description="Optional hard domain filter: work | side | self | family (always retains universal 'all')."),
+        ] = None,
+        project: Annotated[
+            str | None,
+            Field(description="Optional project filter (excludes other 03_projects while keeping linked assets/knowledge)."),
+        ] = None,
+        types: Annotated[
+            list[str] | None,
+            Field(description="Optional hard filter by doc_type (server | service | person | project | knowledge) or bucket."),
+        ] = None,
+        include_history: bool = False,
+        limit: int = 8,
+    ) -> str:
+        return _to_json(
+            service.search(
+                queries=queries,
+                categories=categories,
+                path_prefix=path_prefix,
+                tags=tags,
+                domain=domain,
+                project=project,
+                types=types,
+                include_history=include_history,
+                limit=limit,
+            )
+        )
+
+    @mcp.tool(name="mirror_read", description=descs["mirror_read"])
+    def mirror_read(
+        ids: list[str],
+        section: str | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
+        return _to_json(service.read(ids=ids, section=section, max_tokens=max_tokens))
+
+    @mcp.tool(name="mirror_write", description=descs["mirror_write"])
+    def mirror_write(
+        action: Annotated[
+            str,
+            Field(description="create | update | append_section | supersede | deprecate"),
+        ] = "create",
+        id: str | None = None,
+        title: str | None = None,
+        content: str = "",
+        doc_type: Annotated[
+            str | None,
+            Field(description="self | now | person | project | server | service | asset | knowledge"),
+        ] = None,
+        domain: Annotated[
+            str,
+            Field(description="Optional scope circle: all (default, universal) | work | side | self | family (or custom)."),
+        ] = "all",
+        project: str | None = None,
+        category: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Fixed top-level bucket: 01_me (owner) | 02_people (family/colleagues) | "
+                    "03_projects (flat under 03_projects/<proj>/) | 04_assets (servers/repos/tools) | "
+                    "05_knowledge (SOPs/notes). Auto-inferred from doc_type if omitted."
+                )
+            ),
+        ] = None,
+        section: str | None = None,
+        aliases: list[str] | None = None,
+        tags: list[str] | None = None,
+        summary: str | None = None,
+        meta: dict[str, Any] | None = None,
+        brief: Annotated[
+            bool | None,
+            Field(description="True ONLY for compact 01_me cards that should auto-load in mirror_brief."),
+        ] = None,
+        supersedes: str | None = None,
+        reason: str | None = None,
+        allow_secrets: bool = False,
+    ) -> str:
+        return _to_json(
+            service.write(
+                action=action,
+                id=id,
+                title=title,
+                content=content,
+                doc_type=doc_type,
+                domain=domain,
+                project=project,
+                category=category,
+                section=section,
+                aliases=aliases,
+                tags=tags,
+                summary=summary,
+                meta=meta,
+                brief=brief,
+                supersedes=supersedes,
+                reason=reason,
+                allow_secrets=allow_secrets,
+            )
+        )
+
+    @mcp.tool(name="mirror_history", description=descs["mirror_history"])
+    def mirror_history(
+        id: str,
+        action: str = "log",
+        target_commit: str | None = None,
+        limit: int = 10,
+    ) -> str:
+        return _to_json(
+            service.history(id=id, action=action, target_commit=target_commit, limit=limit)
+        )
+
+    return mcp
+
+
+class _WatcherLifespanWrapper:
+    """Starts/stops VaultWatcher cleanly alongside ASGI lifespan."""
+
+    def __init__(self, app: ASGIApp, watcher: VaultWatcher | None) -> None:
+        self.app = app
+        self.watcher = watcher
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "lifespan" or self.watcher is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def _wrapped_send(message: dict[str, Any]) -> None:
+            if message.get("type") == "lifespan.startup.complete":
+                self.watcher.start()
+            elif message.get("type") in ("lifespan.shutdown.complete", "lifespan.shutdown.failed"):
+                self.watcher.stop()
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _wrapped_send)
+        finally:
+            self.watcher.stop()
+
+
+def create_http_app(service: MirrorBrainService, *, enable_watcher: bool = True) -> ASGIApp:
+    """Build the authenticated Streamable HTTP ASGI app (mount path: /mcp, health: /health)."""
+    mcp = create_fastmcp(service)
+    # Allow custom DDNS / reverse proxy Host headers while auth is enforced by BearerAuthMiddleware
+    raw_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp",
+        json_response=True,
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+    def _health() -> dict[str, Any]:
+        stats = service.indexer.stats()
+        return {
+            "status": "ok",
+            "service": "MirrorBrain",
+            "version": __version__,
+            "active_documents": stats["active_documents"],
+            "aliases": stats["aliases"],
+        }
+
+    authed = BearerAuthMiddleware(raw_app, service.config, health_provider=_health)
+    watcher = (
+        VaultWatcher(service.indexer, poll_seconds=service.config.retrieval.watch_poll_seconds)
+        if enable_watcher
+        else None
+    )
+    return _WatcherLifespanWrapper(authed, watcher)
+
+
+def run_http_server(
+    service: MirrorBrainService,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    enable_watcher: bool = True,
+) -> None:
+    """Start uvicorn serving Streamable HTTP MCP (with optional native HTTPS)."""
+    srv = service.config.server
+    bind_host = host or srv.host
+    bind_port = port or srv.port
+    app = create_http_app(service, enable_watcher=enable_watcher)
+
+    kwargs: dict[str, Any] = {
+        "host": bind_host,
+        "port": bind_port,
+        "log_level": "info",
+    }
+    if srv.ssl_certfile and srv.ssl_keyfile:
+        kwargs["ssl_certfile"] = srv.ssl_certfile
+        kwargs["ssl_keyfile"] = srv.ssl_keyfile
+
+    uvicorn.run(app, **kwargs)
+
+
+def run_stdio_server(service: MirrorBrainService, *, enable_watcher: bool = True) -> None:
+    """Run MirrorBrain over stdio transport for local-only MCP clients."""
+    watcher = (
+        VaultWatcher(service.indexer, poll_seconds=service.config.retrieval.watch_poll_seconds)
+        if enable_watcher
+        else None
+    )
+    if watcher:
+        watcher.start()
+    try:
+        mcp = create_fastmcp(service)
+        mcp.run(transport="stdio")
+    finally:
+        if watcher:
+            watcher.stop()

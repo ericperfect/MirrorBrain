@@ -1,0 +1,11 @@
+# Optional Caddy HTTPS reverse proxy for Home PC with Public IP + DDNS
+# Copy to deploy/Caddyfile and replace mcp.example.com with your DDNS domain.
+# Note: Residential ISPs often block port 443; use a high port like 8443.
+
+https://mcp.example.com:8443 {
+    # For automatic certificates without port 80/443, use a DNS-01 provider plugin
+    # or point to your own cert/key files via: tls /certs/fullchain.pem /certs/privkey.pem
+    reverse_proxy mirrorbrain:8765 {
+        flush_interval -1
+    }
+}

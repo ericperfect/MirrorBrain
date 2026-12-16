@@ -1,0 +1,265 @@
+"""End-to-end Streamable HTTP MCP tests: auth, domain isolation, trigger descriptions, and tool calls."""
+
+import json
+import socket
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+
+from mirrorbrain.config import MirrorBrainConfig, TokenConfig, TriggerPolicyConfig, hash_token
+from mirrorbrain.mcp_server import create_http_app
+from mirrorbrain.service import MirrorBrainService
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.fixture()
+def live_mcp_server(tmp_path: Path):
+    vault_dir = tmp_path / "vault"
+    master_tok = "mb_test_master_token_12345"
+    family_tok = "mb_test_family_only_67890"
+
+    cfg = MirrorBrainConfig(
+        vault_path=str(vault_dir),
+        tokens=[
+            TokenConfig(
+                name="master",
+                token_hash=hash_token(master_tok),
+                allowed_domains=["*"],
+                permissions=["read", "write", "admin"],
+            ),
+            TokenConfig(
+                name="family-phone",
+                token_hash=hash_token(family_tok),
+                allowed_domains=["family", "life"],
+                permissions=["read"],
+            ),
+        ],
+        trigger_policy=TriggerPolicyConfig(
+            mode="strict",
+            bootstrap_brief="on_work_task",
+            keywords=["个人数字智库", "MirrorBrain"],
+            write_keywords=["记到个人数字智库"],
+        ),
+    )
+    svc = MirrorBrainService(cfg, vault_dir)
+    svc.write(
+        action="create",
+        id="asset-dev-box",
+        title="公司开发机 dev-box",
+        doc_type="server",
+        domain="work",
+        aliases=["dev-box"],
+        content="ssh dev-box 公司内网机。\n",
+    )
+    svc.write(
+        action="create",
+        id="person-father",
+        title="父亲档案",
+        doc_type="person",
+        domain="family",
+        aliases=["我爸"],
+        meta={"allergies": ["青霉素"]},
+        content="高血压，青霉素过敏。\n",
+    )
+
+    port = _free_port()
+    app = create_http_app(svc, enable_watcher=False)
+    uv_cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(uv_cfg)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 8.0
+    while time.time() < deadline:
+        try:
+            r = httpx.get(f"{base_url}/health", timeout=0.5)
+            if r.status_code == 200:
+                break
+        except Exception:
+            time.sleep(0.1)
+
+    yield base_url, master_tok, family_tok
+
+    server.should_exit = True
+    thread.join(timeout=3.0)
+
+
+def _rpc(client: httpx.Client, url: str, token: str | None, method: str, params: dict | None = None, req_id: int = 1) -> httpx.Response:
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+    return client.post(f"{url}/mcp", headers=headers, json=payload)
+
+
+def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) -> None:
+    base_url, master_tok, family_tok = live_mcp_server
+    with httpx.Client(timeout=10.0) as client:
+        # 1. Health endpoint open without auth
+        h = client.get(f"{base_url}/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"
+
+        # 2. Missing or invalid token rejected with 401
+        r_unauth = _rpc(client, base_url, None, "tools/list")
+        assert r_unauth.status_code == 401
+        r_bad = _rpc(client, base_url, "wrong-token", "tools/list")
+        assert r_bad.status_code == 401
+
+        # 3. Initialize returns dynamic instructions with configured trigger keywords
+        r_init = _rpc(
+            client,
+            base_url,
+            master_tok,
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "pytest", "version": "0.1"},
+            },
+        )
+        assert r_init.status_code == 200
+        init_body = r_init.json()
+        instr = init_body["result"]["instructions"]
+        assert "个人数字智库" in instr
+        assert "STRICT TRIGGER GATE" in instr
+        # Fixed 5-bucket vault schema & routing semantics are always injected at handshake
+        assert "FIXED VAULT SCHEMA" in instr
+        for bucket in ("01_me", "02_people", "03_projects", "04_assets", "05_knowledge"):
+            assert bucket in instr
+        assert "brief:true" in instr
+        assert "NEVER mix with 01_me" in instr
+        assert "_project.md" in instr
+
+        # 4. tools/list returns exactly 6 tools with injected trigger keywords & fixed bucket schema
+        r_tools = _rpc(client, base_url, master_tok, "tools/list", req_id=2)
+        assert r_tools.status_code == 200
+        tools = r_tools.json()["result"]["tools"]
+        names = {t["name"] for t in tools}
+        assert names == {
+            "mirror_brief",
+            "mirror_lookup",
+            "mirror_search",
+            "mirror_read",
+            "mirror_write",
+            "mirror_history",
+        }
+        search_tool = next(t for t in tools if t["name"] == "mirror_search")
+        assert "个人数字智库" in search_tool["description"]
+        search_props = search_tool["inputSchema"]["properties"]
+        for scope_param in ("categories", "path_prefix", "tags", "domain", "project"):
+            assert scope_param in search_props
+            assert search_props[scope_param].get("description")
+        assert "04_assets" in search_props["categories"]["description"]
+        lookup_tool = next(t for t in tools if t["name"] == "mirror_lookup")
+        assert "path_prefix" in lookup_tool["inputSchema"]["properties"]
+        write_tool = next(t for t in tools if t["name"] == "mirror_write")
+        assert "04_assets" in write_tool["description"]
+        assert "mirror-card-templates" in write_tool["description"]
+        cat_desc = write_tool["inputSchema"]["properties"]["category"]["description"]
+        for bucket in ("01_me", "02_people", "03_projects", "04_assets", "05_knowledge"):
+            assert bucket in cat_desc
+
+        # 5. Master token sees work server `dev-box`
+        r_master_dev = _rpc(
+            client,
+            base_url,
+            master_tok,
+            "tools/call",
+            {"name": "mirror_lookup", "arguments": {"action": "get", "alias": "dev-box"}},
+            req_id=3,
+        )
+        assert r_master_dev.status_code == 200
+        master_data = json.loads(r_master_dev.json()["result"]["content"][0]["text"])
+        assert master_data["found"] is True
+
+        # 6. Restricted family token sees `我爸` but CANNOT see `dev-box` (work) and CANNOT write
+        r_fam_father = _rpc(
+            client,
+            base_url,
+            family_tok,
+            "tools/call",
+            {"name": "mirror_lookup", "arguments": {"action": "get", "alias": "我爸"}},
+            req_id=4,
+        )
+        fam_father = json.loads(r_fam_father.json()["result"]["content"][0]["text"])
+        assert fam_father["found"] is True
+
+        r_fam_dev = _rpc(
+            client,
+            base_url,
+            family_tok,
+            "tools/call",
+            {"name": "mirror_lookup", "arguments": {"action": "get", "alias": "dev-box"}},
+            req_id=5,
+        )
+        fam_dev = json.loads(r_fam_dev.json()["result"]["content"][0]["text"])
+        assert fam_dev["found"] is False
+
+        r_fam_write = _rpc(
+            client,
+            base_url,
+            family_tok,
+            "tools/call",
+            {
+                "name": "mirror_write",
+                "arguments": {"action": "create", "title": "test", "content": "x", "domain": "life"},
+            },
+            req_id=6,
+        )
+        fam_write = json.loads(r_fam_write.json()["result"]["content"][0]["text"])
+        assert fam_write["ok"] is False
+
+        # 7. Secret Guard blocks unconfirmed secret, then succeeds with allow_secrets=true
+        r_sec_block = _rpc(
+            client,
+            base_url,
+            master_tok,
+            "tools/call",
+            {
+                "name": "mirror_write",
+                "arguments": {
+                    "action": "create",
+                    "title": "测试库密码备忘",
+                    "content": "password: dev_only_pwd_123",
+                    "domain": "life",
+                },
+            },
+            req_id=7,
+        )
+        sec_block = json.loads(r_sec_block.json()["result"]["content"][0]["text"])
+        assert sec_block["ok"] is False
+        assert sec_block["blocked_by"] == "secret_guard"
+
+        r_sec_ok = _rpc(
+            client,
+            base_url,
+            master_tok,
+            "tools/call",
+            {
+                "name": "mirror_write",
+                "arguments": {
+                    "action": "create",
+                    "title": "测试库密码备忘",
+                    "content": "password: dev_only_pwd_123",
+                    "domain": "life",
+                    "allow_secrets": True,
+                },
+            },
+            req_id=8,
+        )
+        sec_ok = json.loads(r_sec_ok.json()["result"]["content"][0]["text"])
+        assert sec_ok["ok"] is True

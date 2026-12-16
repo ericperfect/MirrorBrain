@@ -1,0 +1,200 @@
+"""Tests for Obsidian-safe vault parsing, brief privacy, section updates, supersede, and Git revert."""
+
+from pathlib import Path
+
+from mirrorbrain.config import MirrorBrainConfig
+from mirrorbrain.service import MirrorBrainService
+from mirrorbrain.vault import write_text_atomic
+
+
+def _make_service(tmp_path: Path) -> MirrorBrainService:
+    vault_dir = tmp_path / "vault"
+    cfg = MirrorBrainConfig(vault_path=str(vault_dir))
+    return MirrorBrainService(cfg, vault_dir)
+
+
+def test_frontmatterless_obsidian_note_auto_indexed(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    note = svc.vault_root / "05_knowledge" / "随手笔记.md"
+    write_text_atomic(note, "# Redis 缓存击穿\n\n使用互斥锁或逻辑过期解决热点 key 失效问题。\n")
+    svc.indexer.index_file(note)
+
+    res = svc.search(queries=["Redis 缓存击穿 互斥锁"])
+    assert res["results"]
+    assert res["results"][0]["title"] == "Redis 缓存击穿"
+
+
+def test_brief_excludes_private_health_and_applies_project_override(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    svc.write(
+        action="create",
+        id="me-persona",
+        title="个人画像与习惯",
+        doc_type="self",
+        domain="life",
+        brief=True,
+        content="## 默认习惯\nPython 默认使用 uv 和 Ruff。\n",
+    )
+    svc.write(
+        action="create",
+        id="me-now",
+        title="当前焦点",
+        doc_type="now",
+        domain="life",
+        brief=True,
+        content="- 推进 order-service 退款幂等改造\n",
+    )
+    svc.write(
+        action="create",
+        id="me-health",
+        title="个人体检隐私",
+        doc_type="self_private",
+        domain="life",
+        brief=False,
+        content="轻度脂肪肝，需要多运动。\n",
+    )
+    proj_res = svc.write(
+        action="create",
+        id="proj-order-service",
+        title="订单核心服务",
+        doc_type="project",
+        domain="work",
+        project="order-service",
+        aliases=["order-service", "订单服务"],
+        meta={"override_habits": ["本项目必须使用 poetry 1.8，不要用 uv"]},
+        content="## 概述\n核心订单服务。\n",
+    )
+    assert proj_res["rel_path"] == "03_projects/order-service/_project.md"
+
+    svc.write(
+        action="create",
+        id="person-father",
+        title="父亲档案",
+        doc_type="person",
+        domain="family",
+        aliases=["父亲", "我爸"],
+        content="高血压。\n",
+    )
+    svc.write(
+        action="create",
+        id="people-readme",
+        title="人物目录说明",
+        doc_type="knowledge",
+        category="02_people",
+        domain="all",
+        content="说明文档不应进入 index_map.people。\n",
+    )
+
+    brief = svc.brief(domain="work", project="order-service")
+    serialized = str(brief)
+    assert "uv 和 Ruff" in serialized
+    assert "退款幂等改造" in serialized
+    assert "轻度脂肪肝" not in serialized  # brief:false body strictly excluded!
+    assert brief["index_map"]["me"] == ["life: 个人体检隐私"]  # brief:false title/alias discoverable in index_map.me
+    assert brief["project_overrides"]["override_habits"] == ["本项目必须使用 poetry 1.8，不要用 uv"]
+    assert brief["index_map"]["people"] == ["family: 父亲/我爸"]
+    assert "work: order-service" in brief["index_map"]["projects"]
+    assert "work" in brief["active_domains"] and "family" in brief["active_domains"]
+    assert brief["estimated_tokens"] <= 600
+
+
+def test_section_update_supersede_and_git_revert(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+
+    # 1. Create father card
+    c1 = svc.write(
+        action="create",
+        id="person-father",
+        title="父亲健康档案",
+        doc_type="person",
+        domain="family",
+        aliases=["父亲", "我爸", "老爸"],
+        meta={"allergies": ["青霉素"], "current_medications": ["缬沙坦 80mg"]},
+        content="## 近期就医\n- 2026-10 复诊换药。\n\n## 日常提醒\n- 青霉素过敏。\n",
+    )
+    assert c1["ok"] and c1["version"] == 1 and c1["git_commit"]
+
+    # 2. Surgical append_section preserves other sections untouched
+    c2 = svc.write(
+        action="append_section",
+        id="person-father",
+        section="近期就医",
+        content="- 2026-12 复诊调量至 160mg。",
+        meta={"current_medications": ["缬沙坦 160mg"]},
+        reason="复诊加量",
+    )
+    assert c2["ok"] and c2["version"] == 2
+    read_after = svc.read(ids=["person-father"])
+    body = read_after["documents"][0]["content"]
+    assert "2026-10 复诊换药" in body
+    assert "2026-12 复诊调量至 160mg" in body
+    assert "青霉素过敏" in body
+
+    # 3. Git history & revert back to v1
+    hist = svc.history(id="person-father", action="log")
+    assert hist["ok"] and len(hist["commits"]) >= 2
+    diff = svc.history(id="person-father", action="diff")
+    assert "160mg" in diff["diff"]
+
+    rev = svc.history(id="person-father", action="revert")
+    assert rev["ok"]
+    read_reverted = svc.read(ids=["person-father"])
+    assert "160mg" not in read_reverted["documents"][0]["content"]
+
+    # 4. Supersede old fact hides old doc from default search
+    old = svc.write(
+        action="create",
+        id="asset-db-old",
+        title="测试库旧端口配置",
+        doc_type="service",
+        domain="work",
+        aliases=["测试库端口"],
+        content="Postgres 端口是 5432。\n",
+    )
+    assert old["ok"]
+    new = svc.write(
+        action="supersede",
+        supersedes="asset-db-old",
+        title="测试库新端口配置",
+        doc_type="service",
+        domain="work",
+        aliases=["测试库端口"],
+        content="Postgres 端口已迁移至 5433。\n",
+        reason="端口迁移",
+    )
+    assert new["ok"] and new["superseded_id"] == "asset-db-old"
+
+    search_default = svc.search(queries=["测试库端口 Postgres"])
+    hit_ids = [r["id"] for r in search_default["results"]]
+    assert new["id"] in hit_ids
+    assert "asset-db-old" not in hit_ids
+
+    search_with_hist = svc.search(queries=["测试库端口 5432"], include_history=True)
+    hist_ids = [r["id"] for r in search_with_hist["results"]]
+    assert "asset-db-old" in hist_ids
+
+
+def test_default_home_dir_and_caddyfile_rendering(tmp_path: Path, monkeypatch) -> None:
+    from mirrorbrain.config import default_config_path, default_home_dir, render_caddyfile
+
+    custom_home = tmp_path / ".mirrorbrain-test"
+    monkeypatch.setenv("MIRRORBRAIN_HOME", str(custom_home))
+    assert default_home_dir() == custom_home.resolve()
+    assert default_config_path() == custom_home.resolve() / "config.yaml"
+
+    local_cfg, local_url = render_caddyfile(upstream_port=8765, local_https_port=8443)
+    assert local_url == "https://localhost:8443"
+    assert "tls internal" in local_cfg
+    assert "reverse_proxy 127.0.0.1:8765" in local_cfg
+
+    pub_cfg, pub_url = render_caddyfile(upstream_port=8765, domain="brain.example.com")
+    assert pub_url == "https://brain.example.com"
+    assert "brain.example.com {" in pub_cfg
+    assert "Strict-Transport-Security" in pub_cfg
+
+    cf_cfg, cf_url = render_caddyfile(
+        upstream_port=8765, domain="brain.example.com", https_port=8443, dns_provider="cloudflare"
+    )
+    assert cf_url == "https://brain.example.com:8443"
+    assert "https://brain.example.com:8443 {" in cf_cfg
+    assert "dns cloudflare {env.CF_API_TOKEN}" in cf_cfg

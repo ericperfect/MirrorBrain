@@ -1,0 +1,31 @@
+services:
+  mirrorbrain:
+    build: .
+    container_name: mirrorbrain-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./vault:/data/vault:rw
+      - ./config.yaml:/data/config.yaml:ro
+    environment:
+      - TZ=Asia/Shanghai
+
+  # Optional: auto-HTTPS reverse proxy for home public IP (start with: docker compose --profile caddy up -d)
+  caddy:
+    image: caddy:2-alpine
+    container_name: mirrorbrain-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - mirrorbrain
+
+volumes:
+  caddy_data:
+  caddy_config:

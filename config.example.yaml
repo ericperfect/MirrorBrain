@@ -1,0 +1,63 @@
+# MirrorBrain configuration example (~/.mirrorbrain/config.yaml)
+# Run `mirrorbrain init` to generate your real `~/.mirrorbrain/config.yaml` and a random master token.
+
+vault_path: "vault"
+
+server:
+  host: "127.0.0.1"
+  port: 8765
+  # Optional native HTTPS (zero Caddy/Nginx needed if you already have cert/key files):
+  ssl_certfile: null
+  ssl_keyfile: null
+  # Public URL shown in helper snippets (optional):
+  public_url: "https://mcp.example.com:8443/mcp"
+
+# Default: 1 single master token shared across all your devices (home, work, phone).
+# You can add extra tokens later with restricted allowed_domains or permissions if needed.
+tokens:
+  - name: "master"
+    token_hash: "sha256:REPLACE_WITH_MIRRORBRAIN_INIT_HASH"
+    allowed_domains: ["*"]
+    permissions: ["read", "write", "admin"]
+
+# Dynamic trigger-word gating: injected into MCP instructions & tool descriptions at startup.
+trigger_policy:
+  # strict   = ONLY invoke deep tools when trigger keywords appear
+  # balanced = invoke when trigger keywords appear OR known private aliases from mirror_brief are mentioned
+  # auto     = let the LLM decide freely
+  mode: "balanced"
+  # always       = load mirror_brief once at the start of every new conversation
+  # on_work_task = load mirror_brief once when starting a work/personal/coding task (recommended)
+  # manual       = completely silent until user says a trigger keyword
+  bootstrap_brief: "on_work_task"
+  keywords:
+    - "个人知识库"
+    - "个人数字智库"
+    - "镜像大脑"
+    - "MirrorBrain"
+  write_keywords:
+    - "记到个人知识库"
+    - "存入个人知识库"
+    - "记住这个"
+
+# Secret Guard: protects against accidentally saving sensitive tokens/keys.
+# confirm = warn first; user can confirm & retry with allow_secrets=true (recommended)
+# warn    = allow save and include a warning
+# block   = always reject suspected secrets
+# off     = disabled
+secret_guard:
+  mode: "confirm"
+
+# Retrieval & Token budget guardrails
+retrieval:
+  # none (default, zero API cost Agentic SAG2) | local_reranker (v0.2) | jev_api (v0.2)
+  scorer: "none"
+  default_brief_tokens: 850
+  default_search_tokens: 1000
+  default_read_tokens: 1800
+  watch_poll_seconds: 30.0
+
+git:
+  auto_commit: true
+  author_name: "MirrorBrain"
+  author_email: "mirrorbrain@local"
