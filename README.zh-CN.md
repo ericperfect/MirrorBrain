@@ -4,6 +4,14 @@
   <a href="./README.md">English</a> | <strong>简体中文</strong>
 </p>
 
+<p align="left">
+  <a href="https://github.com/ericperfect/MirrorBrain/stargazers"><img src="https://img.shields.io/github/stars/ericperfect/MirrorBrain?style=flat-square&logo=github" alt="GitHub Stars" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License: MIT" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" /></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-Streamable%20HTTP%20%7C%20Stdio-10b981?style=flat-square" alt="MCP" /></a>
+  <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-Native%20Markdown-7C3AED?style=flat-square&logo=obsidian&logoColor=white" alt="Obsidian Native" /></a>
+</p>
+
 **自托管个人 AI 镜像大脑 / 个人知识库 MCP 服务（Obsidian 原生兼容 · 动态触发词 · 中文 SAG2 · 双层版本管理）**
 
 MirrorBrain 将你本地一套清晰、人类可直接编辑的 Obsidian Markdown 知识库（独立存放在用户目录 `~/.mirrorbrain/`，与源码彻底隔离），变成一个单服务端 **Model Context Protocol (MCP)** 上下文枢纽。无论你在公司电脑、家里电脑、手机还是云服务器上，用任意支持 MCP 的 AI 客户端（Cursor、Claude Code、Codex、Antigravity、Cherry Studio、Chatbox）都能随时按需取用和沉淀个人知识——**客户端零安装**。
@@ -117,6 +125,18 @@ MirrorBrain 默认监听 `http://127.0.0.1:8765/mcp`。不同网络环境按下�
 因为 `~/.mirrorbrain/vault/` 本身就是标准 Markdown + Git 仓库：
 - **推荐（防冲突、支持离线）**：把 `vault/` 同步到私有 Git 仓库并在其他设备的 Obsidian 装 **Obsidian Git** 插件（或用 **Syncthing** 点对点双向同步），始终以家用/常开主机作为唯一 MCP 服务端。
 - **直接挂载**：在私有隧道/内网下将 `~/.mirrorbrain/vault/` 通过 SMB/WebDAV 共享给另一台电脑的 Obsidian 直接打开。
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#ericperfect/MirrorBrain&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ericperfect/MirrorBrain&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ericperfect/MirrorBrain&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ericperfect/MirrorBrain&type=Date" />
+ </picture>
+</a>
 
 ---
 
