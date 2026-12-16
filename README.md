@@ -27,7 +27,7 @@ MirrorBrain turns a clean, human-editable Obsidian Markdown vault (stored in you
 | **Knowledge Structure** | Flat note dumps or opaque vector DBs | **Universal 5-folder human taxonomy**: `01_me` (我) / `02_people` (人) / `03_projects` (事) / `04_assets` (物) / `05_knowledge` (知) |
 | **Context Bloat Control** | 10–20 tools + uncontrolled full-note dumps | **6 crisp tools**, dynamic **Trigger-Word Gating**, **Cloud `AGENTS.md` (`mirror_brief` ≤ 850 tokens)**, and surgical `##` section reads |
 | **Chinese & Multi-Hop Search** | English-first embeddings or heavy vector DBs | **Zero vector DB / zero GPU**: exact multi-alias SQLite tables (`我爸`, `公司电脑`, `dev-box`) + `jieba` Chinese FTS5/BM25 + `[[wikilink]]` 2-hop **Agentic SAG2** |
-| **Stale Fact / Log Rot Prevention** | Contradictory old & new notes mixed together | **Dual-layer versioning**: Git auto-commits + `active -> superseded / deprecated` lifecycle + one-click revert |
+| **Stale Fact / Log Rot Prevention** | Contradictory old & new notes mixed together | **Dual-layer versioning**: AI Git auto-commits + pre-write dirty snapshot + 5-min idle auto-snapshot for manual edits + `active -> superseded / deprecated` lifecycle + one-click revert |
 | **Self-Hosted Security** | Open-source HTTP endpoints often unauthenticated | **Built-in Bearer Token auth** (single master token by default, optional multi-token/domain scoping) + **Secret Guard** (`confirm` mode) + native HTTPS support |
 | **Human Editing & Clean Storage** | Mixed with source code or locked in DB | **100% Obsidian-native Markdown** stored in `~/.mirrorbrain/vault`, works headless 24/7, hot-indexes manual edits in **2–5ms** |
 

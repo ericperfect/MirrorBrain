@@ -311,8 +311,8 @@ class VaultIndexer:
             self._delete_doc_rows(conn, row["id"])
             return True
 
-    def sync_diff(self) -> dict[str, int]:
-        """Startup/polling diff sync: zero SQLite I/O when idle, reindex only changed files."""
+    def sync_diff_paths(self) -> tuple[dict[str, int], list[str]]:
+        """Startup/polling diff sync: zero SQLite I/O when idle, returns (stats, changed_rel_paths)."""
         disk_files = iter_vault_markdown_files(self.vault_root)
         disk_map: dict[str, Path] = {}
         disk_mtimes: dict[str, float] = {}
@@ -332,11 +332,12 @@ class VaultIndexer:
                 and disk_mtimes.keys() == self._known_mtimes.keys()
                 and all(abs(disk_mtimes[k] - self._known_mtimes[k]) < 1e-6 for k in disk_mtimes)
             ):
-                return {"updated": 0, "removed": 0, "unchanged": len(disk_mtimes)}
+                return {"updated": 0, "removed": 0, "unchanged": len(disk_mtimes)}, []
 
             updated = 0
             removed = 0
             unchanged = 0
+            changed_paths: list[str] = []
 
             with self._connect() as conn:
                 db_rows = conn.execute("SELECT id, rel_path, mtime, content_hash FROM documents").fetchall()
@@ -347,6 +348,7 @@ class VaultIndexer:
                     if rel_path not in disk_map:
                         self._delete_doc_rows(conn, row["id"])
                         removed += 1
+                        changed_paths.append(rel_path)
 
                 # Index new or modified files
                 for rel_path, full_path in disk_map.items():
@@ -364,9 +366,15 @@ class VaultIndexer:
                         continue
                     self._upsert_record(conn, rec)
                     updated += 1
+                    changed_paths.append(rel_path)
 
             self._known_mtimes = disk_mtimes
-        return {"updated": updated, "removed": removed, "unchanged": unchanged}
+        return {"updated": updated, "removed": removed, "unchanged": unchanged}, changed_paths
+
+    def sync_diff(self) -> dict[str, int]:
+        """Startup/polling diff sync: zero SQLite I/O when idle, reindex only changed files."""
+        stats, _ = self.sync_diff_paths()
+        return stats
 
     def full_reindex(self) -> int:
         """Rebuild the entire SQLite index from Markdown files on disk."""

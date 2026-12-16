@@ -1,4 +1,4 @@
-"""Hot file watcher: watchdog (300ms debounce) + periodic mtime fallback for Windows/Docker."""
+"""Hot file watcher: watchdog (300ms debounce), zero-I/O mtime fallback, and idle manual Git snapshots."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from watchdog.observers import Observer
 
 from mirrorbrain.indexer import VaultIndexer
 from mirrorbrain.vault import IGNORED_DIRS
+from mirrorbrain.versioning import GitVersionManager
 
 logger = logging.getLogger("mirrorbrain.watcher")
 
@@ -58,20 +59,25 @@ class _DebouncedVaultHandler(FileSystemEventHandler):
 
 
 class VaultWatcher:
-    """Watches the Obsidian vault and incrementally updates SQLite within ~300ms."""
+    """Watches the Obsidian vault, hot-indexes within ~300ms, and snapshots idle manual edits to Git."""
 
     def __init__(
         self,
         indexer: VaultIndexer,
         *,
+        git: GitVersionManager | None = None,
         debounce_seconds: float = 0.3,
         poll_seconds: float = 30.0,
+        manual_snapshot_idle_seconds: float = 0.0,
     ) -> None:
         self.indexer = indexer
+        self.git = git
         self.vault_root = indexer.vault_root
         self.debounce_seconds = debounce_seconds
         self.poll_seconds = poll_seconds
+        self.manual_snapshot_idle_seconds = max(0.0, float(manual_snapshot_idle_seconds))
         self._queue: dict[str, tuple[str, float]] = {}
+        self._manual_dirty: dict[str, float] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._observer: Observer | None = None
@@ -91,7 +97,12 @@ class VaultWatcher:
         worker = threading.Thread(target=self._run_loop, name="mirrorbrain-watcher", daemon=True)
         worker.start()
         self._worker = worker
-        logger.info("VaultWatcher started on %s (poll fallback=%ss)", self.vault_root, self.poll_seconds)
+        logger.info(
+            "VaultWatcher started on %s (poll=%ss, manual_snapshot_idle=%ss)",
+            self.vault_root,
+            self.poll_seconds,
+            self.manual_snapshot_idle_seconds,
+        )
 
     def stop(self) -> None:
         self._stop.set()
@@ -102,6 +113,49 @@ class VaultWatcher:
         if self._worker is not None:
             self._worker.join(timeout=3.0)
             self._worker = None
+
+    def _mark_manual_dirty(self, rel_path: str) -> None:
+        if (
+            self.git is None
+            or not self.git.auto_commit
+            or self.manual_snapshot_idle_seconds <= 0
+        ):
+            return
+        if not self.git.has_uncommitted_changes(rel_path):
+            with self._lock:
+                self._manual_dirty.pop(rel_path, None)
+            return
+        with self._lock:
+            self._manual_dirty[rel_path] = time.monotonic()
+
+    def flush_manual_snapshots(self, *, force: bool = False) -> str | None:
+        """Commit manual edits that have stayed idle for manual_snapshot_idle_seconds (0 Git calls if clean)."""
+        if self.git is None or not self.git.auto_commit:
+            return None
+        if not force and self.manual_snapshot_idle_seconds <= 0:
+            return None
+
+        now = time.monotonic()
+        due: list[str] = []
+        with self._lock:
+            if not self._manual_dirty:
+                return None
+            for rel, ts in list(self._manual_dirty.items()):
+                if force or (now - ts >= self.manual_snapshot_idle_seconds):
+                    due.append(rel)
+                    del self._manual_dirty[rel]
+
+        if not due:
+            return None
+
+        try:
+            commit_hash = self.git.snapshot_paths_if_dirty(due)
+            if commit_hash:
+                logger.info("Manual edit idle snapshot committed (%s): %s", commit_hash, due)
+            return commit_hash
+        except Exception as exc:
+            logger.warning("Manual edit idle snapshot failed for %s: %s", due, exc)
+            return None
 
     def _flush_pending(self) -> None:
         now = time.monotonic()
@@ -123,6 +177,7 @@ class VaultWatcher:
                     self.indexer.remove_rel_path(rel)
                 else:
                     self.indexer.index_file(p)
+                self._mark_manual_dirty(rel)
             except Exception as exc:
                 logger.warning("Watcher failed to process %s (%s): %s", rel, kind, exc)
 
@@ -134,7 +189,10 @@ class VaultWatcher:
             if self.poll_seconds > 0 and (now - last_poll) >= self.poll_seconds:
                 last_poll = now
                 try:
-                    self.indexer.sync_diff()
+                    _, changed_paths = self.indexer.sync_diff_paths()
+                    for rel in changed_paths:
+                        self._mark_manual_dirty(rel)
                 except Exception as exc:
                     logger.warning("Watcher periodic sync_diff failed: %s", exc)
+            self.flush_manual_snapshots(force=False)
             self._stop.wait(0.15)

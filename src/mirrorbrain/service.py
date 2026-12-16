@@ -57,6 +57,11 @@ class MirrorBrainService:
     def _policy(self, policy: TokenPolicy | None) -> TokenPolicy:
         return policy or get_current_policy()
 
+    def _snapshot_manual_before_write(self, rel_path: str, reason: str) -> str | None:
+        if not (self.config.git.auto_commit and self.config.git.snapshot_dirty_before_write):
+            return None
+        return self.git.snapshot_if_dirty(rel_path, reason)
+
     def brief(
         self,
         *,
@@ -244,6 +249,9 @@ class MirrorBrainService:
             if not existing_row:
                 return {"ok": False, "error": f"Document '{id}' not found for deprecate."}
             file_path = self.vault_root / existing_row["rel_path"]
+            pre_snap = self._snapshot_manual_before_write(
+                existing_row["rel_path"], f"before deprecate {existing_row['id']}"
+            )
             rec = parse_document_file(self.vault_root, file_path)
             fm = dict(rec.raw_frontmatter)
             fm.setdefault("id", rec.id)
@@ -268,7 +276,16 @@ class MirrorBrainService:
                 status="ok",
                 duration_ms=(timed_call() - t0) * 1000,
             )
-            return {"ok": True, "action": "deprecate", "id": rec.id, "version": fm["version"], "git_commit": commit_hash}
+            out_dep: dict[str, Any] = {
+                "ok": True,
+                "action": "deprecate",
+                "id": rec.id,
+                "version": fm["version"],
+                "git_commit": commit_hash,
+            }
+            if pre_snap:
+                out_dep["manual_snapshot_commit"] = pre_snap
+            return out_dep
 
         if action in ("update", "append_section"):
             if not existing_row:
@@ -276,6 +293,9 @@ class MirrorBrainService:
             if not pol.can_access_domain(existing_row["domain"]):
                 return {"ok": False, "error": "Domain access denied for target document."}
             file_path = self.vault_root / existing_row["rel_path"]
+            pre_snap = self._snapshot_manual_before_write(
+                existing_row["rel_path"], f"before {action} {existing_row['id']}"
+            )
             rec = parse_document_file(self.vault_root, file_path)
             fm = dict(rec.raw_frontmatter)
             fm["id"] = rec.id
@@ -332,6 +352,8 @@ class MirrorBrainService:
                 "version": fm["version"],
                 "git_commit": commit_hash,
             }
+            if pre_snap:
+                res["manual_snapshot_commit"] = pre_snap
             if guard_msg:
                 res["warning"] = guard_msg
             return res
@@ -421,9 +443,13 @@ class MirrorBrainService:
         touched_rel_paths.append(rel_path)
 
         # Mark old document as superseded and wire bidirectional link
+        pre_snap_old: str | None = None
         if old_row:
             old_path = self.vault_root / old_row["rel_path"]
             if old_path.exists():
+                pre_snap_old = self._snapshot_manual_before_write(
+                    old_row["rel_path"], f"before supersede {old_row['id']}"
+                )
                 old_rec = parse_document_file(self.vault_root, old_path)
                 old_fm = dict(old_rec.raw_frontmatter)
                 old_fm["id"] = old_rec.id
@@ -459,6 +485,8 @@ class MirrorBrainService:
         }
         if old_row:
             out["superseded_id"] = old_row["id"]
+        if pre_snap_old:
+            out["manual_snapshot_commit"] = pre_snap_old
         if conflicts:
             out["similar_existing"] = conflicts
             out["hint"] = "Similar active notes exist; consider action='supersede' if this replaces an older fact."
@@ -511,6 +539,7 @@ class MirrorBrainService:
         elif action == "revert":
             if not pol.has_permission("write"):
                 return {"ok": False, "error": "Write permission required to revert."}
+            pre_snap = self._snapshot_manual_before_write(rel_path, f"before revert {row['id']}")
             if not target_commit:
                 log = self.git.file_log(rel_path, limit=2)
                 if len(log) < 2:
@@ -533,6 +562,8 @@ class MirrorBrainService:
                 "reverted_to": target_commit,
                 "git_commit": commit_hash,
             }
+            if pre_snap:
+                res["manual_snapshot_commit"] = pre_snap
         else:
             res = {"ok": False, "error": f"Unsupported history action: {action}"}
 

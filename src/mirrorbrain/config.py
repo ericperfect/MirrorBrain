@@ -194,6 +194,8 @@ class GitConfig(BaseModel):
     auto_commit: bool = True
     author_name: str = "MirrorBrain"
     author_email: str = "mirrorbrain@local"
+    snapshot_dirty_before_write: bool = True
+    manual_snapshot_idle_seconds: float = 300.0
 
 
 class MirrorBrainConfig(BaseModel):

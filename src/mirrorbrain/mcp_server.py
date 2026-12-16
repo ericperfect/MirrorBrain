@@ -405,7 +405,12 @@ def create_http_app(service: MirrorBrainService, *, enable_watcher: bool = True)
 
     authed = BearerAuthMiddleware(raw_app, service.config, health_provider=_health)
     watcher = (
-        VaultWatcher(service.indexer, poll_seconds=service.config.retrieval.watch_poll_seconds)
+        VaultWatcher(
+            service.indexer,
+            git=service.git,
+            poll_seconds=service.config.retrieval.watch_poll_seconds,
+            manual_snapshot_idle_seconds=service.config.git.manual_snapshot_idle_seconds,
+        )
         if enable_watcher
         else None
     )
@@ -440,7 +445,12 @@ def run_http_server(
 def run_stdio_server(service: MirrorBrainService, *, enable_watcher: bool = True) -> None:
     """Run MirrorBrain over stdio transport for local-only MCP clients."""
     watcher = (
-        VaultWatcher(service.indexer, poll_seconds=service.config.retrieval.watch_poll_seconds)
+        VaultWatcher(
+            service.indexer,
+            git=service.git,
+            poll_seconds=service.config.retrieval.watch_poll_seconds,
+            manual_snapshot_idle_seconds=service.config.git.manual_snapshot_idle_seconds,
+        )
         if enable_watcher
         else None
     )

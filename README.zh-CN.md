@@ -26,7 +26,7 @@ MirrorBrain 将你本地一套清晰、人类可直接编辑的 Obsidian Markdow
 | **知识结构** | 杂乱平铺笔记或黑盒向量库 | **通用 5 格人生分类法**：`01_me`（我）/ `02_people`（人）/ `03_projects`（事）/ `04_assets`（物）/ `05_knowledge`（知） |
 | **防止上下文膨胀** | 10–20 个繁杂工具 + 整篇硬塞 | **6 个精简工具**、服务端动态**触发词门控**、**云端 `AGENTS.md`（`mirror_brief` ≤ 850 tokens）** 与按 `##` 小节精读 |
 | **中文检索与多跳联想** | 英文优先 Embedding 或重型向量库 | **零向量库 / 零 GPU / 零 API 费**：SQLite 多别名精确直查（`我爸`、`公司电脑`、`dev-box`）+ `jieba` 中文 FTS5/BM25 + `[[双向链接]]` 2 跳 **Agentic SAG2** |
-| **防旧记忆污染** | 新旧冲突事实混在一起 | **双层版本管理**：自动 Git 提交 + `active -> superseded / deprecated` 生命周期 + 一键 diff 与回滚 |
+| **防旧记忆污染** | 新旧冲突事实混在一起 | **双层版本管理**：AI 自动 Git 提交 + 写前/回滚前手改防丢快照 + 手改静默 5 分钟自动快照 + `active -> superseded / deprecated` 生命周期 + 一键 diff 与回滚 |
 | **自托管安全** | 开源 HTTP 服务常无鉴权 | **内置 Bearer Token 鉴权**（默认 1 个主 Token 全设备共用，可选多设备域隔离）+ **Secret Guard 防误泄**（`confirm` 确认模式）+ 原生 HTTPS |
 | **人类可读可改** | 锁死在数据库或绑定桌面端 | **100% 原生 Obsidian Markdown**，存放在 `~/.mirrorbrain/vault`，无头后台 24/7 运行，手改文件后 **2–5ms 热更新索引** |
 

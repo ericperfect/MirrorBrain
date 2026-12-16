@@ -198,3 +198,130 @@ def test_default_home_dir_and_caddyfile_rendering(tmp_path: Path, monkeypatch) -
     assert cf_url == "https://brain.example.com:8443"
     assert "https://brain.example.com:8443 {" in cf_cfg
     assert "dns cloudflare {env.CF_API_TOKEN}" in cf_cfg
+
+
+def test_pre_write_and_pre_revert_manual_dirty_snapshots(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    created = svc.write(
+        action="create",
+        id="note-ops",
+        title="运维备忘",
+        doc_type="knowledge",
+        domain="work",
+        content="## 部署\n- 初始版本 v1。\n",
+    )
+    assert created["ok"]
+    note_path = svc.vault_root / created["rel_path"]
+
+    # Create an unrelated uncommitted manual note to prove scoped commits never sweep it in
+    unrelated = svc.vault_root / "05_knowledge" / "unrelated-draft.md"
+    write_text_atomic(unrelated, "# 未完成草稿\n\n还在写。\n")
+
+    # Simulate manual Obsidian edit directly on note_path (uncommitted)
+    raw = note_path.read_text(encoding="utf-8")
+    write_text_atomic(note_path, raw.rstrip() + "\n- 手动补充：发布前检查端口。\n")
+    assert svc.git.has_uncommitted_changes(created["rel_path"])
+
+    # AI appends a section -> must snapshot manual edit first, preserving it in Git history
+    updated = svc.write(
+        action="append_section",
+        id="note-ops",
+        section="部署",
+        content="- AI 补充：开启健康检查。",
+        reason="补充健康检查",
+    )
+    assert updated["ok"]
+    assert updated.get("manual_snapshot_commit")
+    assert svc.git.has_uncommitted_changes("05_knowledge/unrelated-draft.md")  # untouched!
+
+    hist = svc.history(id="note-ops", action="log", limit=10)
+    msgs = [c["message"] for c in hist["commits"]]
+    assert any("manual: snapshot (before append_section note-ops)" in m for m in msgs)
+
+    # Simulate a second manual edit, then AI runs revert -> manual edit is snapshotted and recoverable!
+    raw2 = note_path.read_text(encoding="utf-8")
+    write_text_atomic(note_path, raw2.rstrip() + "\n- 手改珍贵内容_v3。\n")
+    rev = svc.history(id="note-ops", action="revert")
+    assert rev["ok"]
+    snap_commit = rev.get("manual_snapshot_commit")
+    assert snap_commit
+    assert "手改珍贵内容_v3" not in note_path.read_text(encoding="utf-8")
+
+    # Recover the manually edited version losslessly using its snapshot commit
+    recover = svc.history(id="note-ops", action="revert", target_commit=snap_commit)
+    assert recover["ok"]
+    assert "手改珍贵内容_v3" in note_path.read_text(encoding="utf-8")
+
+
+def test_watcher_idle_manual_snapshot_and_zero_git_when_idle(tmp_path: Path) -> None:
+    import time
+
+    from mirrorbrain.watcher import VaultWatcher
+
+    svc = _make_service(tmp_path)
+    # Seed initial git commit so repo has HEAD
+    svc.write(
+        action="create",
+        id="note-seed",
+        title="种子笔记",
+        doc_type="knowledge",
+        content="初始内容。\n",
+    )
+
+    watcher = VaultWatcher(
+        svc.indexer,
+        git=svc.git,
+        debounce_seconds=0.1,
+        poll_seconds=30.0,
+        manual_snapshot_idle_seconds=0.45,
+    )
+
+    # Idle check: flush_manual_snapshots must invoke zero git subprocess calls when nothing is dirty
+    git_calls = 0
+    orig_run_git = svc.git._run_git
+
+    def _counting_git(*args, **kwargs):
+        nonlocal git_calls
+        git_calls += 1
+        return orig_run_git(*args, **kwargs)
+
+    svc.git._run_git = _counting_git  # type: ignore[method-assign]
+    assert watcher.flush_manual_snapshots(force=False) is None
+    assert git_calls == 0
+    svc.git._run_git = orig_run_git  # type: ignore[method-assign]
+
+    watcher.start()
+    try:
+        manual_file = svc.vault_root / "05_knowledge" / "obsidian-manual.md"
+        original_text = "# Obsidian 手写笔记\n\n完全不带 frontmatter 的正文。\n"
+        write_text_atomic(manual_file, original_text)
+
+        # Wait for debounce + idle auto-snapshot (0.1s + 0.45s)
+        deadline = time.time() + 5.0
+        committed = False
+        while time.time() < deadline:
+            log = svc.git.file_log("05_knowledge/obsidian-manual.md", limit=5)
+            if log and any("manual: edit 05_knowledge/obsidian-manual.md" in e.message for e in log):
+                committed = True
+                break
+            time.sleep(0.15)
+
+        assert committed, "VaultWatcher did not auto-snapshot idle manual edit to Git"
+        # File content on disk must NEVER be rewritten or mutated by auto-snapshot
+        assert manual_file.read_text(encoding="utf-8") == original_text
+        assert not svc.git.has_uncommitted_changes("05_knowledge/obsidian-manual.md")
+
+        # Manual delete should also be snapshotted cleanly after idle window
+        manual_file.unlink()
+        deadline = time.time() + 5.0
+        deleted_committed = False
+        while time.time() < deadline:
+            if not svc.git.has_uncommitted_changes("05_knowledge/obsidian-manual.md"):
+                log = svc.git.file_log("05_knowledge/obsidian-manual.md", limit=5)
+                if len(log) >= 2:
+                    deleted_committed = True
+                    break
+            time.sleep(0.15)
+        assert deleted_committed, "VaultWatcher did not snapshot manual file deletion"
+    finally:
+        watcher.stop()
