@@ -17,6 +17,14 @@
 
 MirrorBrain turns a clean, human-editable Obsidian Markdown vault (stored in your user home `~/.mirrorbrain/`, cleanly separated from source code) into a single-server **Model Context Protocol (MCP)** context hub for all your devices (home PC, work PC, mobile, cloud servers) and AI clients (Cursor, Claude Code, Codex, Antigravity, Cherry Studio, Chatbox) — **zero client installation required**.
 
+> **Your Cross-Device AI Hub Today, Your Personal Digital Mirror for the AGI Era**
+>
+> MirrorBrain is more than a place to archive knowledge — it mirrors your full working and personal context: **who you are and your boundaries (`me`), your family and collaborators (`people`), active work and side projects (`projects`), your machines and tools (`assets`), and your reusable craft (`knowledge`)**.
+>
+> - **Immediate leverage today**: Switch freely across devices and AI clients without re-explaining your habits, servers, or current priorities — AI loads just the right context on demand and collaborates like it already knows you.
+> - **Living, co-evolving memory**: Edit freely in Obsidian anytime, or let AI dynamically append insights (`append_section`) and supersede outdated facts (`supersede`) during everyday work and life, turning every session into compounding leverage.
+> - **Model-agnostic foundation for AGI**: Models and apps will keep changing, but your digital mirror stays permanently yours. **When AGI arrives, you won't start from scratch — just plug in MirrorBrain and hand it years of accumulated context, judgment, and boundaries.**
+
 ---
 
 ## Why MirrorBrain?
@@ -24,6 +32,7 @@ MirrorBrain turns a clean, human-editable Obsidian Markdown vault (stored in you
 | Feature | Generic Memory MCPs / Cloud Memory | **MirrorBrain** |
 | :--- | :--- | :--- |
 | **Privacy & Data Sovereignty** | Stored on third-party clouds or uploaded to external Embedding APIs | **100% local self-hosted** in `~/.mirrorbrain/vault`; **zero external Embedding API uploads** during indexing; `brief:false` keeps private health/finance out of routine chats, plus per-device `domain` token isolation |
+| **Co-Evolving & AGI-Ready** | Context trapped in vendor chat logs; start from scratch whenever you switch tools or models | **Model-agnostic, living digital mirror**: grows continuously via human Obsidian edits + AI `append_section` / `supersede` in plain Markdown — immediate cross-device leverage today, plug-and-play personal foundation for future frontier models and AGI |
 | **Knowledge Structure** | Flat note dumps or opaque vector DBs | **Universal 5-folder human taxonomy**: `01_me` (我) / `02_people` (人) / `03_projects` (事) / `04_assets` (物) / `05_knowledge` (知) |
 | **Context Bloat Control** | 10–20 tools + uncontrolled full-note dumps | **6 crisp tools**, dynamic **Trigger-Word Gating**, **Cloud `AGENTS.md` (`mirror_brief` ≤ 850 tokens)**, and surgical `##` section reads |
 | **Chinese & Multi-Hop Search** | English-first embeddings or heavy vector DBs | **Zero vector DB / zero GPU**: exact multi-alias SQLite tables (`我爸`, `公司电脑`, `dev-box`) + `jieba` Chinese FTS5/BM25 + `[[wikilink]]` 2-hop **Agentic SAG2** |
