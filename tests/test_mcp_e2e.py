@@ -144,6 +144,7 @@ def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) ->
         assert "NEVER mix with 01_me" in instr
         assert "_project.md" in instr
         assert "BEFORE running shell commands" in instr
+        assert "SELF-HEALING" in instr
 
         # 4. tools/list returns exactly 6 tools with injected trigger keywords & fixed bucket schema
         r_tools = _rpc(client, base_url, master_tok, "tools/list", req_id=2)
@@ -173,6 +174,7 @@ def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) ->
         write_tool = next(t for t in tools if t["name"] == "mirror_write")
         assert "04_assets" in write_tool["description"]
         assert "mirror-card-templates" in write_tool["description"]
+        assert "wrong/outdated" in write_tool["description"]
         cat_desc = write_tool["inputSchema"]["properties"]["category"]["description"]
         for bucket in ("01_me", "02_people", "03_projects", "04_assets", "05_knowledge"):
             assert bucket in cat_desc

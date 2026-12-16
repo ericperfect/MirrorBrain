@@ -97,7 +97,12 @@ def build_server_instructions(policy: TriggerPolicyConfig) -> str:
         f"{boot_line}\n"
         f"{gate_line}\n"
         "PROGRESSIVE DISCLOSURE: Prefer mirror_lookup for exact people/servers/projects; "
-        "use mirror_search for summaries, then mirror_read with a specific `section` to minimize tokens."
+        "use mirror_search for summaries, then mirror_read with a specific `section` to minimize tokens.\n"
+        "SELF-HEALING: If you discover that a note from MirrorBrain is wrong, outdated, or contradicts live reality "
+        "(e.g. changed port/IP/path/version/decision), do NOT silently overwrite it; point out the discrepancy "
+        "and ask the user whether to update it. Once confirmed, read the target section first and fix via "
+        "`mirror_write` (`update` with `section`/`meta` for local fixes, `supersede` to replace obsolete decisions, "
+        "or `deprecate`)."
     )
 
 
@@ -149,7 +154,9 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
             "Before creating a new card (action='create'), call "
             "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
             "exact Markdown & meta template in _templates/ (or mirror_lookup(resource_type='template') "
-            "to discover custom templates)."
+            "to discover custom templates). "
+            "If you find wrong/outdated vault facts during a task, point them out and ask before fixing "
+            "(read target section first, then `update` for local edits or `supersede` to replace obsolete facts)."
         ),
         "mirror_history": (
             f"{read_gate}Inspect Git version log, view unified diff, or revert a note to an earlier commit."
