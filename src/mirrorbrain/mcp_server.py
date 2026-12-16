@@ -62,13 +62,16 @@ def build_server_instructions(policy: TriggerPolicyConfig) -> str:
 
     if policy.bootstrap_brief == "always":
         boot_line = (
-            "BOOTSTRAP: At the start of every new conversation, call `mirror_brief` ONCE to load "
-            "the user's compact Cloud AGENTS.md (persona, rules, now.md, and alias map). Do not call it twice."
+            "BOOTSTRAP (always): Before answering any task in a new conversation (if `mirror_brief` has not been called yet), "
+            "call `mirror_brief` ONCE to load the user's compact Cloud AGENTS.md (persona, rules, now.md, and alias map). "
+            "Do not call it twice."
         )
     elif policy.bootstrap_brief == "on_work_task":
         boot_line = (
-            "BOOTSTRAP: On the first turn of a coding, project, server, or personal/family task, "
-            "call `mirror_brief` ONCE to load the user's Cloud AGENTS.md. Skip for casual/general Q&A."
+            "BOOTSTRAP (on_work_task): Whenever this conversation first enters a coding, project, named machine/server/environment, "
+            "or personal/family task (even on a later turn after casual greetings), if `mirror_brief` has not been called yet, "
+            "call `mirror_brief` ONCE BEFORE running shell commands or guessing which machine/project/habit the user means. "
+            "Skip ONLY for pure casual greetings or generic technical Q&A."
         )
     else:
         boot_line = (
@@ -110,11 +113,19 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
             f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens) "
             f"ONLY when user mentions [{kws}]."
         )
+    elif policy.bootstrap_brief == "always":
+        brief_desc = (
+            f"Load user's compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
+            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens). "
+            f"Call ONCE at the start of every new session (or when user mentions [{kws}])."
+        )
     else:
         brief_desc = (
             f"Load user's compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
             f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens). "
-            f"Call ONCE per session ({policy.bootstrap_brief}) or when user mentions [{kws}]."
+            f"Call ONCE BEFORE running shell commands or guessing whenever this conversation first enters "
+            f"a coding, project, named machine/server/environment, or personal/family task (even after greetings), "
+            f"or when user mentions [{kws}]. Skip pure greetings/generic Q&A."
         )
 
     return {

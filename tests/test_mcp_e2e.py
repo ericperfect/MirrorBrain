@@ -143,6 +143,7 @@ def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) ->
         assert "brief:true" in instr
         assert "NEVER mix with 01_me" in instr
         assert "_project.md" in instr
+        assert "BEFORE running shell commands" in instr
 
         # 4. tools/list returns exactly 6 tools with injected trigger keywords & fixed bucket schema
         r_tools = _rpc(client, base_url, master_tok, "tools/list", req_id=2)
@@ -157,6 +158,9 @@ def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) ->
             "mirror_write",
             "mirror_history",
         }
+        brief_tool = next(t for t in tools if t["name"] == "mirror_brief")
+        assert "BEFORE running shell commands" in brief_tool["description"]
+        assert "even after greetings" in brief_tool["description"]
         search_tool = next(t for t in tools if t["name"] == "mirror_search")
         assert "个人数字智库" in search_tool["description"]
         search_props = search_tool["inputSchema"]["properties"]
