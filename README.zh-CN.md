@@ -149,6 +149,15 @@ MirrorBrain 默认监听 `http://127.0.0.1:8765/mcp`。不同网络环境按下�
 
 ---
 
+## 交流与后续更新
+
+MirrorBrain 的架构演进、使用实践与更多 AI 独立造物记录，同步更新于：
+
+- **微信公众号 / 知乎 / 小红书**：搜索 **「硅基镜像埃里克」**（公众号后台回复 `MirrorBrain` 或 `镜像大脑` 可随时获取仓库与配置更新）
+- **GitHub**：[ericperfect](https://github.com/ericperfect)
+
+---
+
 ## 开源协议
 
 MIT License — 详见 [LICENSE](LICENSE)。
