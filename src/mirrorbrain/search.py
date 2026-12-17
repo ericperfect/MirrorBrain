@@ -171,6 +171,7 @@ class SearchEngine:
         *,
         scorer: EvidenceScorer | None = None,
         default_brief_tokens: int = 600,
+        brief_knowledge_limit: int = 12,
         default_search_tokens: int = 1000,
         default_read_tokens: int = 1800,
     ) -> None:
@@ -178,6 +179,7 @@ class SearchEngine:
         self.vault_root = indexer.vault_root
         self.scorer = scorer or NoopScorer()
         self.default_brief_tokens = default_brief_tokens
+        self.brief_knowledge_limit = max(0, int(brief_knowledge_limit))
         self.default_search_tokens = default_search_tokens
         self.default_read_tokens = default_read_tokens
 
@@ -205,6 +207,16 @@ class SearchEngine:
                 FROM documents
                 WHERE status = 'active' AND category IN ('01_me', '02_people', '03_projects', '04_assets')
                 ORDER BY category, domain, title
+                """
+            ).fetchall()
+
+            # 2b. Load active 05_knowledge ordered by recency (truncated by count & remaining token budget)
+            knowledge_rows = conn.execute(
+                """
+                SELECT id, rel_path, domain, title, aliases_json, updated_at
+                FROM documents
+                WHERE status = 'active' AND category = '05_knowledge'
+                ORDER BY updated_at DESC, title ASC
                 """
             ).fetchall()
 
@@ -258,7 +270,13 @@ class SearchEngine:
                 "links": json.loads(proj_row["links_json"]),
             }
 
-        index_map: dict[str, list[str]] = {"me": [], "people": [], "projects": [], "assets": []}
+        index_map: dict[str, list[str]] = {
+            "me": [],
+            "people": [],
+            "projects": [],
+            "assets": [],
+            "knowledge": [],
+        }
         seen_proj: set[str] = set()
         for r in map_rows:
             if not policy.can_access_domain(r["domain"]):
@@ -283,6 +301,54 @@ class SearchEngine:
             if r["domain"] and r["domain"] != "all" and policy.can_access_domain(r["domain"])
         ]
 
+        # Populate truncated 05_knowledge entries using remaining token budget so 01_me brief blocks are never squeezed
+        accessible_knowledge: list[str] = []
+        for r in knowledge_rows:
+            if not policy.can_access_domain(r["domain"]):
+                continue
+            aliases = json.loads(r["aliases_json"])
+            raw_label = aliases[0] if aliases else r["title"]
+            if len(raw_label) > 28:
+                raw_label = raw_label[:27].rstrip() + "…"
+            rel_parts = [p for p in r["rel_path"].replace("\\", "/").split("/") if p]
+            sub_prefix = f"{'/'.join(rel_parts[1:-1])}/" if len(rel_parts) > 2 else ""
+            accessible_knowledge.append(f"{r['domain']}: {sub_prefix}{raw_label}")
+
+        total_knowledge = len(accessible_knowledge)
+        base_overhead = estimate_tokens(
+            json.dumps(
+                {
+                    "active_domains": active_domains,
+                    "project_overrides": project_overrides,
+                    "index_map": index_map,
+                },
+                ensure_ascii=False,
+            )
+        )
+        block_sizes = [estimate_tokens(b["content"]) for b in self_blocks]
+        total_self_needed = sum(block_sizes)
+
+        if total_knowledge > 0 and self.brief_knowledge_limit > 0:
+            # Reserve full space for self_blocks; allocate remaining budget (at least 40 tokens) to knowledge titles
+            knowledge_budget = max(40, budget - base_overhead - total_self_needed)
+            used_k_tokens = 0
+            shown_k: list[str] = []
+            max_items = min(self.brief_knowledge_limit, total_knowledge)
+            for idx, entry in enumerate(accessible_knowledge[:max_items]):
+                need = estimate_tokens(entry) + 2
+                # Reserve ~14 tokens for truncation footer if more items remain
+                has_more_after = (idx + 1) < total_knowledge
+                footer_reserve = 14 if has_more_after else 0
+                if shown_k and (used_k_tokens + need + footer_reserve) > knowledge_budget:
+                    break
+                shown_k.append(entry)
+                used_k_tokens += need
+            if len(shown_k) < total_knowledge:
+                shown_k.append(f"... (+{total_knowledge - len(shown_k)} more; use mirror_search)")
+            index_map["knowledge"] = shown_k
+        elif total_knowledge > 0:
+            index_map["knowledge"] = [f"... ({total_knowledge} notes; use mirror_search)"]
+
         # Enforce token budget across self_blocks while keeping index_map + project_overrides intact
         overhead = estimate_tokens(
             json.dumps(
@@ -297,8 +363,7 @@ class SearchEngine:
         remaining = max(160, budget - overhead)
         trimmed_blocks: list[dict[str, str]] = []
         # Allocate budget fairly: shorter blocks take only what they need, leaving extra budget for longer blocks
-        block_sizes = [estimate_tokens(b["content"]) for b in self_blocks]
-        total_needed = sum(block_sizes)
+        total_needed = total_self_needed
         if total_needed <= remaining:
             trimmed_blocks = list(self_blocks)
         else:

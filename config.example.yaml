@@ -53,6 +53,8 @@ retrieval:
   # none (default, zero API cost Agentic SAG2) | local_reranker (v0.2) | jev_api (v0.2)
   scorer: "none"
   default_brief_tokens: 850
+  # Max recent 05_knowledge notes shown in mirror_brief index_map.knowledge (auto-truncated to protect 01_me budget; 0 = hide)
+  brief_knowledge_limit: 12
   default_search_tokens: 1000
   default_read_tokens: 1800
   watch_poll_seconds: 30.0

@@ -24,13 +24,13 @@ FIXED_VAULT_SCHEMA_GUIDE = (
     "FIXED VAULT SCHEMA (5 top-level buckets; subdirectories inside each are free-form):\n"
     "- 01_me: Owner's identity, habits, boundaries, current focus "
     "(ONLY brief:true files auto-load in mirror_brief; private health/finance stay brief:false).\n"
-    "- 02_people: Family, colleagues, contacts (allergies, roles, preferences; NEVER mix with 01_me).\n"
+    "- 02_people: Family, pets, colleagues, contacts (allergies, roles, preferences; NEVER mix with 01_me).\n"
     "- 03_projects: Active/archived endeavors flat under 03_projects/<proj>/ "
     "(_project.md rules override 01_me habits; distinguish work/side/self via domain & tags).\n"
     "- 04_assets: Concrete machines, servers, repos, services, URLs, tools "
     "(prefer mirror_lookup for exact zero-hallucination retrieval).\n"
     "- 05_knowledge: Reusable SOPs, troubleshooting notes, methodology, ideas "
-    "(searched on-demand via mirror_search; excluded from mirror_brief index_map)."
+    "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search)."
 )
 
 
@@ -50,7 +50,7 @@ def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = F
             )
         return (
             f"TRIGGER-GATED (balanced): Call ONLY when user mentions [{kws}] OR refers to "
-            "a known personal person/project/asset from mirror_brief. NEVER call for general Q&A. "
+            "a known personal person/project/asset/note from mirror_brief. NEVER call for general Q&A. "
         )
     return ""
 
@@ -86,7 +86,7 @@ def build_server_instructions(policy: TriggerPolicyConfig) -> str:
     elif policy.mode == "balanced":
         gate_line = (
             f"BALANCED TRIGGER GATE: Invoke deep tools ONLY when the user mentions [{kws}] or references "
-            f"specific people/projects/assets listed in mirror_brief's index_map. Write only on [{wkws}]."
+            f"specific people/projects/assets/knowledge listed in mirror_brief's index_map. Write only on [{wkws}]."
         )
     else:
         gate_line = "AUTO MODE: Use tools judiciously only when personal context genuinely helps."
@@ -115,19 +115,19 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
     if policy.bootstrap_brief == "manual":
         brief_desc = (
             f"TRIGGER-GATED: Load compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
-            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens) "
+            f"me/people/projects/assets/knowledge(truncated) index_map + optional project_overrides; <=850 tokens) "
             f"ONLY when user mentions [{kws}]."
         )
     elif policy.bootstrap_brief == "always":
         brief_desc = (
             f"Load user's compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
-            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens). "
+            f"me/people/projects/assets/knowledge(truncated) index_map + optional project_overrides; <=850 tokens). "
             f"Call ONCE at the start of every new session (or when user mentions [{kws}])."
         )
     else:
         brief_desc = (
             f"Load user's compact Cloud AGENTS.md (ONLY brief:true files in 01_me + "
-            f"me/people/projects/assets index_map + optional project_overrides; <=850 tokens). "
+            f"me/people/projects/assets/knowledge(truncated) index_map + optional project_overrides; <=850 tokens). "
             f"Call ONCE BEFORE running shell commands or guessing whenever this conversation first enters "
             f"a coding, project, named machine/server/environment, or personal/family task (even after greetings), "
             f"or when user mentions [{kws}]. Skip pure greetings/generic Q&A."

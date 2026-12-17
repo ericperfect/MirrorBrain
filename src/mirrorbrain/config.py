@@ -185,6 +185,7 @@ class RetrievalConfig(BaseModel):
     scorer_endpoint: str | None = None
     scorer_api_key_env: str | None = None
     default_brief_tokens: int = 850
+    brief_knowledge_limit: int = 12
     default_search_tokens: int = 1000
     default_read_tokens: int = 1800
     watch_poll_seconds: float = 30.0

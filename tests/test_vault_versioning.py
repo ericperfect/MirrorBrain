@@ -325,3 +325,53 @@ def test_watcher_idle_manual_snapshot_and_zero_git_when_idle(tmp_path: Path) -> 
         assert deleted_committed, "VaultWatcher did not snapshot manual file deletion"
     finally:
         watcher.stop()
+
+
+def test_brief_index_map_includes_and_truncates_knowledge(tmp_path: Path) -> None:
+    vault_dir = tmp_path / "vault"
+    cfg = MirrorBrainConfig(vault_path=str(vault_dir))
+    cfg.retrieval.brief_knowledge_limit = 5
+    svc = MirrorBrainService(cfg, vault_dir)
+
+    svc.write(
+        action="create",
+        id="me-persona",
+        title="核心规范",
+        doc_type="self",
+        domain="all",
+        brief=True,
+        content="## 原则\n核心简报正文必须完整保留，不能被海量知识目录挤占截断。\n",
+    )
+
+    # Seed 8 knowledge notes including subfolder notes under 05_knowledge/ideas/
+    for i in range(1, 7):
+        p = svc.vault_root / "05_knowledge" / f"sop-{i:02d}.md"
+        write_text_atomic(
+            p,
+            f"---\nid: know-sop-{i:02d}\ntype: knowledge\ntitle: SOP规范{i:02d}\ndomain: all\n"
+            f"updated_at: '2026-12-0{i}T10:00:00+08:00'\n---\n# SOP规范{i:02d}\n\n内容 {i}。\n",
+        )
+    idea_file = svc.vault_root / "05_knowledge" / "ideas" / "voice-idea.md"
+    write_text_atomic(
+        idea_file,
+        "---\nid: know-idea-voice\ntype: knowledge\ntitle: 语音灵感采集器\ndomain: self\n"
+        "aliases:\n- 语音灵感采集器\nupdated_at: '2026-12-17T16:00:00+08:00'\n---\n# 语音灵感采集器\n\n脑洞。\n",
+    )
+    idea_file2 = svc.vault_root / "05_knowledge" / "ideas" / "inbox.md"
+    write_text_atomic(
+        idea_file2,
+        "---\nid: know-idea-inbox\ntype: knowledge\ntitle: 灵感收集箱\ndomain: self\n"
+        "aliases:\n- 灵感收集箱\nupdated_at: '2026-12-17T15:00:00+08:00'\n---\n# 灵感收集箱\n\n碎想法。\n",
+    )
+    svc.indexer.sync_diff()
+
+    brief = svc.brief()
+    k_list = brief["index_map"]["knowledge"]
+    # 5 shown + 1 truncation footer = 6 items total, most recent ideas first with subfolder prefix
+    assert k_list[0] == "self: ideas/语音灵感采集器"
+    assert k_list[1] == "self: ideas/灵感收集箱"
+    assert len(k_list) == 6
+    assert k_list[-1] == "... (+3 more; use mirror_search)"
+    # Self brief block preserved intact
+    assert "不能被海量知识目录挤占截断" in brief["self"][0]["content"]
+    assert brief["estimated_tokens"] <= cfg.retrieval.default_brief_tokens

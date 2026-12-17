@@ -50,6 +50,7 @@ class MirrorBrainService:
             self.indexer,
             scorer=create_scorer(config.retrieval.scorer),
             default_brief_tokens=config.retrieval.default_brief_tokens,
+            brief_knowledge_limit=config.retrieval.brief_knowledge_limit,
             default_search_tokens=config.retrieval.default_search_tokens,
             default_read_tokens=config.retrieval.default_read_tokens,
         )
