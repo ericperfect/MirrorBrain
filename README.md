@@ -12,6 +12,16 @@
   <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-Native%20Markdown-7C3AED?style=flat-square&logo=obsidian&logoColor=white" alt="Obsidian Native" /></a>
 </p>
 
+<p align="left">
+  <a href="#why-mirrorbrain">Why MirrorBrain</a> ·
+  <a href="#data-directory-layout-mirrorbrain">Vault Layout</a> ·
+  <a href="#quick-start-30-seconds">Quick Start</a> ·
+  <a href="#remote-access--https-guide-pick-your-setup">Remote &amp; HTTPS</a> ·
+  <a href="#the-6-mcp-tools">6 Tools</a> ·
+  <a href="#tips--guides">Tips &amp; Guides</a> ·
+  <a href="./deploy/client_configs/README.md">Client Configs</a>
+</p>
+
 **Self-Hosted Personal AI Digital Mirror & Second Brain MCP Server**  
 **自托管个人 AI 镜像大脑 / 个人知识库 MCP 服务（Obsidian 原生兼容 · 动态触发词 · 中文 SAG2 · 双层版本管理）**
 
@@ -52,12 +62,15 @@ Like `~/.codex` or `~/.gemini`, all your personal data and configs live in **`~/
 ├── logs/                       # Background autostart logs (optional)
 └── vault/                      # Open this folder directly in Obsidian (own isolated .git repo)
     ├── 01_me/                  # [我] persona.md & now.md (brief:true), private health/finance (brief:false)
-    ├── 02_people/              # [人] Family (medical/allergy cards), colleagues, contacts
+    ├── 02_people/              # [人] Family (medical/allergy cards), pets, colleagues, contacts
     ├── 03_projects/            # [事] Flat project folders (03_projects/<proj>/_project.md; domain: work/side/self)
     ├── 04_assets/              # [物] Exact cards for servers, repos, services, tools
     ├── 05_knowledge/           # [知] Reusable SOPs, troubleshooting notes, methodology, ideas
-    └── _templates/             # Standard card templates (read on-demand before mirror_write)
+    ├── _templates/             # Standard card templates (read on-demand before mirror_write)
+    └── _logs/                  # Monthly work logs (_logs/work/YYYY-MM.md, hidden from routine search)
 ```
+
+> See [Tips & Guides](#tips--guides) for auto work logging, weekly/annual reports, and client trigger recipes.
 
 ---
 
@@ -120,12 +133,24 @@ MirrorBrain itself listens on `http://127.0.0.1:8765/mcp` by default. Pick the r
 
 ## The 6 MCP Tools
 
-1. **`mirror_brief`** — Synthesizes your compact Cloud `AGENTS.md` (`01_me` `brief:true` + `active_domains` + `me/people/projects/assets` index map + project overrides, ≤ 850 tokens).
-2. **`mirror_lookup`** — Zero-hallucination exact lookup (`list` / `get` / `trace_project`) supporting Chinese & English colloquial `aliases` and `path_prefix` / `domain` filtering.
-3. **`mirror_search`** — Chinese/English Agentic SAG2 2-hop search with hard scope filters (`categories`, `path_prefix`, `tags`, `domain`, `project`), returning compact summaries + section menus (≤ 1000 tokens).
+1. **`mirror_brief`** — Synthesizes your compact Cloud `AGENTS.md` (`01_me` `brief:true` + `active_domains` + `me/people/projects/assets/knowledge(truncated)` index map + project overrides, ≤ 850 tokens).
+2. **`mirror_lookup`** — Zero-hallucination exact lookup (`list` / `get` / `trace_project`) supporting Chinese & English colloquial `aliases` and `path_prefix` / `domain` / `resource_type` filtering (pass `resource_type="log"` to list monthly work logs).
+3. **`mirror_search`** — Chinese/English Agentic SAG2 2-hop search with hard scope filters (`categories`, `path_prefix`, `tags`, `domain`, `project`), returning compact summaries + section menus (≤ 1000 tokens). Excludes `_templates` and `_logs` by default.
 4. **`mirror_read`** — Progressive disclosure reader for full notes or a single `## section` (also reads `_templates/card-templates.md` on demand before creating new cards).
-5. **`mirror_write`** — Template-guided create, update, `append_section`, `supersede`, or `deprecate` with Secret Guard + Git auto-commit + 0ms reindex.
+5. **`mirror_write`** — Template-guided create, update, `append_section`, `supersede`, or `deprecate` with Secret Guard + Git auto-commit + 0ms reindex (auto-creates monthly `_logs/work/YYYY-MM.md` files on first append).
 6. **`mirror_history`** — View Git commit history, unified diff, or revert a note cleanly.
+
+---
+
+## Tips & Guides
+
+Keep the main README concise — jump directly to detailed playbooks below:
+
+| Guide | Best For | Link |
+| :--- | :--- | :--- |
+| **Auto Work Logs → Weekly & Annual Reports** | Silently capture daily work across AI clients into `_logs/work/YYYY-MM.md` (zero search noise) & draft weekly/annual reports in one prompt | [docs/work-logs-and-reports.md](./docs/work-logs-and-reports.md) |
+| **Client Integration & 2-Line Trigger Rules** | Setup for Cursor, Antigravity (lazy MCP), Codex, Claude Code, and mobile apps + work-PC local trigger boost | [deploy/client_configs/README.md](./deploy/client_configs/README.md) |
+| **Remote Obsidian Access** | View & edit the single `vault/` across home PC, work PC, and mobile without Git/index conflicts | [See section below](#remote-obsidian-access-single-source-of-truth) |
 
 ---
 

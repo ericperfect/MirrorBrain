@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -288,7 +289,95 @@ class MirrorBrainService:
                 out_dep["manual_snapshot_commit"] = pre_snap
             return out_dep
 
+        is_log_write = bool(
+            category == "_logs"
+            or doc_type == "log"
+            or (id and id.lower().startswith("log-"))
+        )
+
         if action in ("update", "append_section"):
+            if not existing_row and is_log_write:
+                # Resolve canonical monthly log path (e.g. _logs/work/2026-12.md); reuse if already on disk
+                m_month = re.search(r"(\d{4}-\d{2})", id or "") or re.search(
+                    r"(\d{4}-\d{2})", section or ""
+                )
+                month_slug = m_month.group(1) if m_month else ts[:7]
+                eff_domain = (
+                    domain
+                    if domain != "all"
+                    else ("work" if (id and "work" in id.lower()) else "all")
+                )
+                sub_dir = slugify(eff_domain) if eff_domain != "all" else "general"
+                rel_path = resolve_target_rel_path(
+                    doc_type="log",
+                    title=month_slug,
+                    domain=eff_domain,
+                    alias=month_slug,
+                    category="_logs",
+                )
+                file_path = self.vault_root / rel_path
+                new_id = id or f"log-{sub_dir}-{month_slug}"
+
+                # If monthly log already exists (e.g. caller omitted `id`), resolve it and fall through to append/update
+                existing_row = self.indexer.get_doc_row(new_id)
+                if existing_row is None and file_path.exists():
+                    rec_disk = self.indexer.index_file(file_path)
+                    if rec_disk:
+                        existing_row = self.indexer.get_doc_row(rec_disk.id)
+
+                if existing_row is None:
+                    auto_title = title or (
+                        f"工作日志 {month_slug}" if eff_domain == "work" else f"日志 {month_slug}"
+                    )
+                    auto_aliases = list(
+                        dict.fromkeys([*(aliases or []), new_id, f"{sub_dir}-{month_slug}", month_slug])
+                    )
+                    fm_log: dict[str, Any] = {
+                        "id": new_id,
+                        "type": "log",
+                        "title": auto_title,
+                        "domain": eff_domain,
+                        "status": "active",
+                        "version": 1,
+                        "brief": False,
+                        "updated_at": ts,
+                        "aliases": auto_aliases,
+                        "summary": summary
+                        or f"{month_slug} 每日简要日志（用于周报/月报/年度汇报，不参与常规检索）",
+                    }
+                    if tags:
+                        fm_log["tags"] = tags
+                    if meta:
+                        fm_log["meta"] = meta
+                    clean_body = content.strip()
+                    if section:
+                        body_log = f"# {auto_title}\n\n## {section.strip()}\n{clean_body}\n"
+                    else:
+                        body_log = f"# {auto_title}\n\n{clean_body}\n" if clean_body else f"# {auto_title}\n"
+                    write_text_atomic(file_path, render_markdown(fm_log, body_log))
+                    self.indexer.index_file(file_path)
+                    commit_msg = f"mirror({eff_domain}/log): create {new_id} v1 [token={pol.name}]"
+                    if reason:
+                        commit_msg += f" - {reason}"
+                    commit_hash = self.git.commit_paths([rel_path], commit_msg)
+                    self.audit.log(
+                        token_name=pol.name,
+                        tool="mirror_write",
+                        args={"action": action, "id": new_id, "rel_path": rel_path, "section": section},
+                        status="ok",
+                        duration_ms=(timed_call() - t0) * 1000,
+                    )
+                    out_log: dict[str, Any] = {
+                        "ok": True,
+                        "action": "create",
+                        "id": new_id,
+                        "rel_path": rel_path,
+                        "version": 1,
+                        "git_commit": commit_hash,
+                    }
+                    if guard_msg:
+                        out_log["warning"] = guard_msg
+                    return out_log
             if not existing_row:
                 return {"ok": False, "error": f"Document '{id}' not found for {action}."}
             if not pol.can_access_domain(existing_row["domain"]):
@@ -363,9 +452,9 @@ class MirrorBrainService:
         if not title:
             return {"ok": False, "error": "title is required for create/supersede."}
 
-        # Optional conflict detection on create
+        # Optional conflict detection on create (skip for periodic _logs notes)
         conflicts: list[dict[str, Any]] = []
-        if action == "create":
+        if action == "create" and not is_log_write:
             probe_hits = self.search_engine.search(
                 pol, queries=[title], domain=domain, limit=3
             )["results"]
@@ -436,7 +525,9 @@ class MirrorBrainService:
             fm["supersedes"] = old_row["id"]
 
         body_text = content.strip()
-        if not body_text.startswith("# "):
+        if section and not body_text.startswith("#"):
+            body_text = f"# {title}\n\n## {section.strip()}\n{body_text}\n"
+        elif not body_text.startswith("# "):
             body_text = f"# {title}\n\n{body_text}" if body_text else f"# {title}\n"
 
         write_text_atomic(file_path, render_markdown(fm, body_text))

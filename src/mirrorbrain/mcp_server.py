@@ -30,7 +30,9 @@ FIXED_VAULT_SCHEMA_GUIDE = (
     "- 04_assets: Concrete machines, servers, repos, services, URLs, tools "
     "(prefer mirror_lookup for exact zero-hallucination retrieval).\n"
     "- 05_knowledge: Reusable SOPs, troubleshooting notes, methodology, ideas "
-    "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search)."
+    "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search).\n"
+    "- _logs: Periodic work logs grouped monthly (_logs/work/YYYY-MM.md, daily ## YYYY-MM-DD sections; "
+    "excluded from mirror_brief & default mirror_search; read via mirror_lookup(resource_type='log') / mirror_read for weekly/annual reports)."
 )
 
 
@@ -38,6 +40,12 @@ def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = F
     """Render concise trigger-gating prefix injected into MCP tool descriptions."""
     kws = ", ".join(policy.write_keywords if is_write else policy.keywords)
     if policy.mode == "strict":
+        if is_write:
+            return (
+                f"TRIGGER-GATED (strict): ONLY call if user explicitly mentions [{kws}] "
+                "(exception: category='_logs' allows brief work-log appends when authorized by user's AGENTS.md). "
+                "NEVER call for general Q&A. "
+            )
         return (
             f"TRIGGER-GATED (strict): ONLY call if user explicitly mentions [{kws}]. "
             "NEVER call for general Q&A. "
@@ -45,8 +53,9 @@ def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = F
     if policy.mode == "balanced":
         if is_write:
             return (
-                f"TRIGGER-GATED (balanced): ONLY call when user asks to save/remember "
-                f"(e.g. [{kws}]) or confirms updating personal/project knowledge. "
+                f"TRIGGER-GATED (balanced): For 01_me..05_knowledge, ONLY call when user asks to save/remember "
+                f"(e.g. [{kws}]) or confirms updating knowledge. Exception: category='_logs' (doc_type='log') allows "
+                "silent 1-line work-log appends via action='append_section' when authorized in user's AGENTS.md. "
             )
         return (
             f"TRIGGER-GATED (balanced): Call ONLY when user mentions [{kws}] OR refers to "
@@ -149,9 +158,11 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
         ),
         "mirror_write": (
             f"{write_gate}Create, update, append_section, supersede old facts, or deprecate a note in the "
-            "appropriate fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge) "
+            "appropriate fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge | _logs) "
             "with Secret Guard + automatic Git commit. "
-            "Before creating a new card (action='create'), call "
+            "For category='_logs', action='append_section' with id='log-work-YYYY-MM' & section='YYYY-MM-DD' "
+            "auto-creates the monthly file if missing (no template read needed). "
+            "Before creating a new card (action='create') in 01_me..05_knowledge, call "
             "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
             "exact Markdown & meta template in _templates/ (or mirror_lookup(resource_type='template') "
             "to discover custom templates). "
@@ -202,8 +213,8 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
             str | None,
             Field(
                 description=(
-                    "Optional hard filter by doc_type (person | project | server | service | asset | knowledge) "
-                    "or fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge)."
+                    "Optional hard filter by doc_type (person | project | server | service | asset | knowledge | log | template) "
+                    "or bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge | _logs | _templates)."
                 )
             ),
         ] = None,
@@ -243,8 +254,8 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
             list[str] | None,
             Field(
                 description=(
-                    "Optional hard filter restricting results (including 2-hop) to specific fixed buckets: "
-                    "01_me | 02_people | 03_projects | 04_assets | 05_knowledge."
+                    "Optional hard filter restricting results (including 2-hop) to specific buckets: "
+                    "01_me | 02_people | 03_projects | 04_assets | 05_knowledge | _logs (pass '_logs' to search work logs)."
                 )
             ),
         ] = None,
@@ -309,7 +320,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
         content: str = "",
         doc_type: Annotated[
             str | None,
-            Field(description="self | now | person | project | server | service | asset | knowledge"),
+            Field(description="self | now | person | project | server | service | asset | knowledge | log"),
         ] = None,
         domain: Annotated[
             str,
@@ -320,9 +331,10 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
             str | None,
             Field(
                 description=(
-                    "Fixed top-level bucket: 01_me (owner) | 02_people (family/colleagues) | "
+                    "Fixed top-level bucket: 01_me (owner) | 02_people (family/pets/colleagues) | "
                     "03_projects (flat under 03_projects/<proj>/) | 04_assets (servers/repos/tools) | "
-                    "05_knowledge (SOPs/notes). Auto-inferred from doc_type if omitted."
+                    "05_knowledge (SOPs/notes/ideas) | _logs (monthly work logs hidden from default search). "
+                    "Auto-inferred from doc_type if omitted."
                 )
             ),
         ] = None,

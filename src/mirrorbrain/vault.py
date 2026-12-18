@@ -180,6 +180,13 @@ def infer_path_metadata(rel_path: str) -> tuple[str, str, str, str | None]:
     parts = Path(rel_path).parts
     if parts and parts[0] == "_templates":
         return "_templates", "template", "all", None
+    if parts and parts[0] == "_logs":
+        log_domain = (
+            parts[1]
+            if len(parts) >= 3 and parts[1] in ("work", "side", "self", "family", "all")
+            else "all"
+        )
+        return "_logs", "log", log_domain, None
     category = parts[0] if parts and parts[0] in TOP_CATEGORIES else "05_knowledge"
     doc_type = CATEGORY_DEFAULT_TYPE.get(category, "note")
     domain = "all"
@@ -434,6 +441,9 @@ def resolve_target_rel_path(
         cat = category
     elif doc_type == "template" or category == "_templates":
         return f"_templates/{file_slug}.md"
+    elif doc_type == "log" or category == "_logs":
+        sub = slugify(domain) if domain and domain != "all" else "general"
+        return f"_logs/{sub}/{file_slug}.md"
     elif doc_type in ("self", "now", "policy", "self_private"):
         cat = "01_me"
     elif doc_type == "person":

@@ -375,3 +375,76 @@ def test_brief_index_map_includes_and_truncates_knowledge(tmp_path: Path) -> Non
     # Self brief block preserved intact
     assert "不能被海量知识目录挤占截断" in brief["self"][0]["content"]
     assert brief["estimated_tokens"] <= cfg.retrieval.default_brief_tokens
+
+
+def test_work_logs_auto_upsert_and_hidden_from_default_search(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    svc.write(
+        action="create",
+        id="proj-order-service",
+        title="订单核心服务",
+        doc_type="project",
+        domain="work",
+        project="order-service",
+        aliases=["order-service"],
+        content="## 概述\n核心订单服务。\n",
+    )
+
+    # 1. First append_section on a new month auto-creates _logs/work/2026-12.md
+    r1 = svc.write(
+        action="append_section",
+        category="_logs",
+        doc_type="log",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-18",
+        content="- **[[order-service]]**：完成支付幂等锁改造与压测验证（log_secret_marker_991）。",
+    )
+    assert r1["ok"] and r1["rel_path"] == "_logs/work/2026-12.md" and r1["id"] == "log-work-2026-12"
+
+    # 2. Second append_section on same day even WITHOUT passing `id` appends instead of overwriting
+    r2 = svc.write(
+        action="append_section",
+        category="_logs",
+        domain="work",
+        section="2026-12-18",
+        content="- **order-service**：排查并修复回调超时重试 bug。",
+    )
+    assert r2["ok"] and r2["rel_path"] == "_logs/work/2026-12.md" and r2["version"] == 2
+
+    # 3. Next day appends a new ## section cleanly
+    r3 = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-19",
+        content="- **order-service**：发布生产 v2.4 并完成监控巡检。",
+    )
+    assert r3["ok"] and r3["version"] == 3
+
+    # 4. Excluded from mirror_brief and default mirror_search (including 2-hop backlinks!)
+    brief = svc.brief()
+    assert "log-work-2026-12" not in str(brief)
+    assert "2026-12" not in str(brief["index_map"])
+
+    s_default = svc.search(queries=["log_secret_marker_991"])
+    assert s_default["results"] == []
+    s_hop = svc.search(queries=["order-service"])
+    assert all(h["category"] != "_logs" for h in s_hop["results"])
+
+    # 5. Excluded from trace_project backlinks too
+    traced = svc.lookup(action="trace_project", project="order-service")
+    assert all(x["category"] != "_logs" for x in traced["linked_knowledge"])
+
+    # 6. Explicitly retrievable for weekly/annual reporting via lookup, scoped search, and read
+    listed = svc.lookup(action="list", resource_type="log")
+    assert listed["count"] == 1 and listed["items"][0]["id"] == "log-work-2026-12"
+
+    s_explicit = svc.search(queries=["log_secret_marker_991"], categories=["_logs"])
+    assert len(s_explicit["results"]) == 1 and s_explicit["results"][0]["id"] == "log-work-2026-12"
+
+    day_read = svc.read(ids=["log-work-2026-12"], section="2026-12-18")
+    day_text = day_read["documents"][0]["content"]
+    assert "支付幂等锁改造" in day_text and "回调超时重试" in day_text
+    assert "发布生产 v2.4" not in day_text

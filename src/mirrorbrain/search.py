@@ -195,9 +195,13 @@ class SearchEngine:
         budget = max_tokens or self.default_brief_tokens
 
         with self.indexer._lock, self.indexer._connect() as conn:
-            # 1. Load brief:true documents (strictly excludes brief:false private files like health.md)
+            # 1. Load brief:true documents (strictly excludes brief:false private files and system buckets)
             brief_rows = conn.execute(
-                "SELECT * FROM documents WHERE status = 'active' AND brief = 1 ORDER BY rel_path"
+                "SELECT * FROM documents "
+                "WHERE status = 'active' AND brief = 1 "
+                "AND category NOT IN ('_templates', '_logs') "
+                "AND doc_type NOT IN ('template', 'log') "
+                "ORDER BY rel_path"
             ).fetchall()
 
             # 2. Load active me(brief:false) / people / projects / assets for compact alias map (names only, zero bodies)
@@ -221,7 +225,9 @@ class SearchEngine:
             ).fetchall()
 
             domain_rows = conn.execute(
-                "SELECT DISTINCT domain FROM documents WHERE status = 'active' ORDER BY domain"
+                "SELECT DISTINCT domain FROM documents "
+                "WHERE status = 'active' AND category NOT IN ('_templates', '_logs') "
+                "ORDER BY domain"
             ).fetchall()
 
             # 3. Optional project overrides (03_projects > 01_me inheritance)
@@ -494,7 +500,11 @@ class SearchEngine:
                     if target_row["id"] != proj_id and policy.can_access_domain(target_row["domain"]):
                         linked_map[target_row["id"]] = target_row
             for r in in_edges:
-                if r["id"] != proj_id and policy.can_access_domain(r["domain"]):
+                if (
+                    r["id"] != proj_id
+                    and r["category"] not in ("_logs", "_templates")
+                    and policy.can_access_domain(r["domain"])
+                ):
                     linked_map[r["id"]] = dict(r)
 
             linked_assets = [
@@ -615,8 +625,18 @@ class SearchEngine:
                 return False
             if not include_history and row["status"] != "active":
                 return False
-            # Keep template cards out of everyday search results unless explicitly requested
-            if row["doc_type"] == "template" and not (types and "template" in types):
+            # Keep template & log cards out of everyday search results unless explicitly requested
+            if (row["doc_type"] == "template" or row["category"] == "_templates") and not (
+                (types and ("template" in types or "_templates" in types))
+                or (norm_categories and "_templates" in norm_categories)
+                or (norm_prefix and norm_prefix.startswith("_templates"))
+            ):
+                return False
+            if (row["doc_type"] == "log" or row["category"] == "_logs") and not (
+                (types and ("log" in types or "_logs" in types))
+                or (norm_categories and "_logs" in norm_categories)
+                or (norm_prefix and norm_prefix.startswith("_logs"))
+            ):
                 return False
             if domain and domain != "all" and row["domain"] not in (domain, "all"):
                 return False

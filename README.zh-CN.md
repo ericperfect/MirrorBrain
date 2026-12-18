@@ -12,6 +12,16 @@
   <a href="https://obsidian.md/"><img src="https://img.shields.io/badge/Obsidian-Native%20Markdown-7C3AED?style=flat-square&logo=obsidian&logoColor=white" alt="Obsidian Native" /></a>
 </p>
 
+<p align="left">
+  <a href="#为什么做-mirrorbrain">为什么做</a> ·
+  <a href="#数据存放结构mirrorbrain">目录结构</a> ·
+  <a href="#快速开始30-秒跑起来">快速开始</a> ·
+  <a href="#远程--公网访问与-https-速查表按需对号入座">远程 / HTTPS</a> ·
+  <a href="#6-个精简-mcp-工具">6 个工具</a> ·
+  <a href="#实用技巧与进阶指南">实用技巧</a> ·
+  <a href="./deploy/client_configs/README.md">客户端配置</a>
+</p>
+
 **自托管个人 AI 镜像大脑 / 个人知识库 MCP 服务（Obsidian 原生兼容 · 动态触发词 · 中文 SAG2 · 双层版本管理）**
 
 MirrorBrain 将你本地一套清晰、人类可直接编辑的 Obsidian Markdown 知识库（独立存放在用户目录 `~/.mirrorbrain/`，与源码彻底隔离），变成一个单服务端 **Model Context Protocol (MCP)** 上下文枢纽。无论你在公司电脑、家里电脑、手机还是云服务器上，用任意支持 MCP 的 AI 客户端（Cursor、Claude Code、Codex、Antigravity、Cherry Studio、Chatbox）都能随时按需取用和沉淀个人知识——**客户端零安装**。
@@ -51,12 +61,15 @@ MirrorBrain 将你本地一套清晰、人类可直接编辑的 Obsidian Markdow
 ├── logs/                       # 后台自启日志（可选）
 └── vault/                      # 用 Obsidian 直接打开这个文件夹（自带独立 .git 版本库）
     ├── 01_me/                  # [我] persona.md 与 now.md（brief:true 自动加载），体检/财务等私密档案（brief:false）
-    ├── 02_people/              # [人] 家人问诊/过敏档案、同事与重要联系人
+    ├── 02_people/              # [人] 家人问诊/过敏档案、宠物、同事与重要联系人
     ├── 03_projects/            # [事] 平铺项目目录（03_projects/<项目>/_project.md；用 domain 区分 work/side/self）
     ├── 04_assets/              # [物] 服务器、Git 仓库、服务地址、工具等精确资产卡片
     ├── 05_knowledge/           # [知] 可复用 SOP、排障经验、方法论与灵感
-    └── _templates/             # 标准卡片写入模板（AI 新建卡片前按节按需读取，不污染日常搜索）
+    ├── _templates/             # 标准卡片写入模板（AI 新建卡片前按节按需读取，不污染日常搜索）
+    └── _logs/                  # 按月工作日志（_logs/work/YYYY-MM.md，不参与常规检索，专供周报/年报）
 ```
+
+> 自动工作日志、周报/年报技巧与客户端配置直达：[实用技巧与进阶指南](#实用技巧与进阶指南)。
 
 ---
 
@@ -120,12 +133,24 @@ MirrorBrain 默认监听 `http://127.0.0.1:8765/mcp`。不同网络环境按下�
 
 ## 6 个精简 MCP 工具
 
-1. **`mirror_brief`** — 生成紧凑云端 `AGENTS.md` 简报（`01_me` 中 `brief:true` 正文 + `active_domains` + `me/people/projects/assets` 轻量索引表 + 项目规则覆盖，≤ 850 tokens）。
-2. **`mirror_lookup`** — 零幻觉精确查询（`list` / `get` / `trace_project`），支持中英文口语别名与 `path_prefix` / `domain` 过滤。
-3. **`mirror_search`** — 中英文混合 Agentic SAG2 2 跳检索，支持 `categories`、`path_prefix`、`tags`、`domain`、`project` 硬范围限定（≤ 1000 tokens）。
+1. **`mirror_brief`** — 生成紧凑云端 `AGENTS.md` 简报（`01_me` 中 `brief:true` 正文 + `active_domains` + `me/people/projects/assets/knowledge(截断)` 轻量索引表 + 项目规则覆盖，≤ 850 tokens）。
+2. **`mirror_lookup`** — 零幻觉精确查询（`list` / `get` / `trace_project`），支持中英文口语别名与 `path_prefix` / `domain` / `resource_type` 过滤（传 `resource_type="log"` 可列出月度工作日志）。
+3. **`mirror_search`** — 中英文混合 Agentic SAG2 2 跳检索，支持 `categories`、`path_prefix`、`tags`、`domain`、`project` 硬范围限定（≤ 1000 tokens），默认排除 `_templates` 与 `_logs`。
 4. **`mirror_read`** — 渐进式精读整篇卡片或单个 `##` 小节（写入前按节读取 `_templates/card-templates.md`）。
-5. **`mirror_write`** — 模板引导的创建、更新、追加小节、取代旧事实（`supersede`）与废弃，内置 Secret Guard 与自动 Git 提交。
+5. **`mirror_write`** — 模板引导的创建、更新、追加小节、取代旧事实（`supersede`）与废弃，内置 Secret Guard 与自动 Git 提交（写 `_logs` 跨月首次追加时自动建月度文件）。
 6. **`mirror_history`** — 查看单篇知识的 Git 变更日志、统一 diff 或一键回滚。
+
+---
+
+## 实用技巧与进阶指南
+
+保持主 README 精炼清爽，各场景实战攻略按专题独立存放，按需跳转：
+
+| 专题 | 解决什么场景 | 文档入口 |
+| :--- | :--- | :--- |
+| **自动工作日志与周报 / 年度汇报** | 让公司不同 AI 干完活静默沉淀每日 1 行成果进 `_logs/work/YYYY-MM.md`（不污染常规检索），一键生成周报与年度汇报 | [docs/work-logs-and-reports.zh-CN.md](./docs/work-logs-and-reports.zh-CN.md) |
+| **多客户端接入与 2 行强触发规则** | Cursor、Antigravity（防 Lazy 懒加载）、Codex、Claude Code 与手机 App 配置示例及公司电脑 2 行触发模板 | [deploy/client_configs/README.md](./deploy/client_configs/README.md) |
+| **多设备用 Obsidian 远程看同一份库** | 家里主库 + 公司电脑 / 手机安全同步与编辑（防 Git 与索引冲突） | [本页下方说明](#多设备用-obsidian-远程看同一份知识) |
 
 ---
 
