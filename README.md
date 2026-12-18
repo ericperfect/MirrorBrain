@@ -61,7 +61,7 @@ Like `~/.codex` or `~/.gemini`, all your personal data and configs live in **`~/
 ├── config.yaml                 # Server settings, trigger policy, Secret Guard, SHA-256 token hashes
 ├── logs/                       # Background autostart logs (optional)
 └── vault/                      # Open this folder directly in Obsidian (own isolated .git repo)
-    ├── 01_me/                  # [我] persona.md & now.md (brief:true), private health/finance (brief:false)
+    ├── 01_me/                  # [我] persona.md & now.md (brief:true), todo.md & private cards (brief:false, in index_map.me)
     ├── 02_people/              # [人] Family (medical/allergy cards), pets, colleagues, contacts
     ├── 03_projects/            # [事] Flat project folders (03_projects/<proj>/_project.md; domain: work/side/self)
     ├── 04_assets/              # [物] Exact cards for servers, repos, services, tools

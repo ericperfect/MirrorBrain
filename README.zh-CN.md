@@ -60,7 +60,7 @@ MirrorBrain 将你本地一套清晰、人类可直接编辑的 Obsidian Markdow
 ├── config.yaml                 # 服务端口、触发词策略、Secret Guard、Token 的 SHA-256 哈希
 ├── logs/                       # 后台自启日志（可选）
 └── vault/                      # 用 Obsidian 直接打开这个文件夹（自带独立 .git 版本库）
-    ├── 01_me/                  # [我] persona.md 与 now.md（brief:true 自动加载），体检/财务等私密档案（brief:false）
+    ├── 01_me/                  # [我] persona.md 与 now.md（brief:true 自动加载），todo.md 待办与体检/财务等（brief:false，仅索引进简报）
     ├── 02_people/              # [人] 家人问诊/过敏档案、宠物、同事与重要联系人
     ├── 03_projects/            # [事] 平铺项目目录（03_projects/<项目>/_project.md；用 domain 区分 work/side/self）
     ├── 04_assets/              # [物] 服务器、Git 仓库、服务地址、工具等精确资产卡片

@@ -527,6 +527,28 @@ def init_vault_structure(vault_root: Path, *, with_samples: bool = True) -> list
             "- [side] 在此记录私活或副业项目（如有）\n"
             "- [self] 搭建并开始使用 MirrorBrain 个人镜像大脑\n",
         ),
+        "01_me/todo.md": render_markdown(
+            {
+                "id": "me-todo",
+                "type": "self",
+                "aliases": ["todo", "待办事项", "待办", "TODO", "任务清单"],
+                "title": "待办事项",
+                "domain": "all",
+                "brief": False,
+                "status": "active",
+                "version": 1,
+                "summary": "跨项目可执行待办清单（按本职工作、私活、个人与家庭分节，支持 Obsidian 勾选）。",
+                "tags": ["self", "todo"],
+                "updated_at": ts,
+            },
+            "# 待办事项\n\n"
+            "## 本职工作 (work)\n"
+            "- [ ] 在此记录需要跟进的本职待办\n\n"
+            "## 私活 / 副业 (side)\n"
+            "- [ ] 在此记录副业或合作项目待办\n\n"
+            "## 个人与家庭 (self & family)\n"
+            "- [ ] 体验 MirrorBrain：在任意 AI 客户端说「查下待办」或「补充一条待办」\n",
+        ),
         "_templates/card-templates.md": render_markdown(
             {
                 "id": "mirror-card-templates",
@@ -547,7 +569,7 @@ def init_vault_structure(vault_root: Path, *, with_samples: bool = True) -> list
             "切勿未经确认写入明文密码/Token。\n\n"
             "## 01_me\n"
             "- `doc_type`: `self` / `now` / `self_private`\n"
-            "- `brief`: 仅 `persona.md`/`now.md` 设为 `true`；体检/财务/偏好等一律 `false`（仅标题进 `index_map.me`）\n"
+            "- `brief`: 仅 `persona.md`/`now.md` 设为 `true`；`todo.md`、体检/财务/偏好等一律 `false`（仅标题进 `index_map.me`）\n"
             "- `meta` 示例：`{\"name\": \"...\", \"work_email\": \"...\", \"github\": \"...\"}`\n"
             "- 推荐分节：`## 核心信息`、`## 长期偏好`、`## 红线与边界`\n\n"
             "## 02_people\n"

@@ -191,6 +191,37 @@ def test_card_templates_readable_by_section_and_hidden_from_normal_search(tmp_pa
     assert "_templates-meeting" in listed_ids
 
 
+def test_default_todo_initialized_and_indexed_without_brief_bloat(tmp_path: Path) -> None:
+    from mirrorbrain.vault import init_vault_structure
+
+    vault_dir = tmp_path / "vault"
+    created = init_vault_structure(vault_dir, with_samples=True)
+    assert "01_me/todo.md" in created
+    assert (vault_dir / "01_me" / "todo.md").exists()
+
+    cfg = MirrorBrainConfig(vault_path=str(vault_dir))
+    svc = MirrorBrainService(cfg, vault_dir)
+
+    brief = svc.brief()
+    self_ids = {item["id"] for item in brief["self"]}
+    assert "me-persona" in self_ids
+    assert "me-now" in self_ids
+    # todo.md must NOT be inlined into brief self blocks, only surfaced in index_map.me
+    assert "me-todo" not in self_ids
+    assert any("todo/待办事项" in entry for entry in brief["index_map"]["me"])
+
+    # Appending a new checkbox item into a section works cleanly via mirror_write
+    res = svc.write(
+        action="append_section",
+        id="me-todo",
+        section="个人与家庭 (self & family)",
+        content="- [ ] 整理自动日志宣传文案",
+    )
+    assert res["ok"] is True
+    sec = svc.read(ids=["me-todo"], section="个人与家庭 (self & family)")
+    assert "整理自动日志宣传文案" in sec["documents"][0]["content"]
+
+
 def test_sag2_backlink_unbracketed_mention_same_project_and_hub_dampening(tmp_path: Path) -> None:
     vault_dir = tmp_path / "vault"
     cfg = MirrorBrainConfig(vault_path=str(vault_dir))
