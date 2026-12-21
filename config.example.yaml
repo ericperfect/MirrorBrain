@@ -67,3 +67,12 @@ git:
   snapshot_dirty_before_write: true
   # Auto-commit manual edits after N seconds of idle (default 300s = 5 min; set 0 to disable)
   manual_snapshot_idle_seconds: 300.0
+
+# Domain taxonomy & descriptions injected dynamically into MCP instructions and tool schemas.
+# Edit or add custom domains here (e.g. health, finance, study) and restart MirrorBrain.
+domains:
+  all: "通用规则与跨场景知识"
+  work: "本职工作"
+  side: "副业 / 私活"
+  self: "个人项目 / 开源 / 生活"
+  family: "家庭与亲友"

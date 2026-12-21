@@ -199,6 +199,17 @@ class GitConfig(BaseModel):
     manual_snapshot_idle_seconds: float = 300.0
 
 
+def default_domains() -> dict[str, str]:
+    """Default domain taxonomy injected into MCP instructions and tool schemas."""
+    return {
+        "all": "通用规则与跨场景知识",
+        "work": "本职工作",
+        "side": "副业 / 私活",
+        "self": "个人项目 / 开源 / 生活",
+        "family": "家庭与亲友",
+    }
+
+
 class MirrorBrainConfig(BaseModel):
     vault_path: str = "vault"
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -207,6 +218,7 @@ class MirrorBrainConfig(BaseModel):
     secret_guard: SecretGuardConfig = Field(default_factory=SecretGuardConfig)
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
     git: GitConfig = Field(default_factory=GitConfig)
+    domains: dict[str, str] = Field(default_factory=default_domains)
 
     def resolve_vault_path(self, config_file: Path | None = None) -> Path:
         raw = Path(self.vault_path).expanduser()

@@ -10,8 +10,14 @@ import httpx
 import pytest
 import uvicorn
 
-from mirrorbrain.config import MirrorBrainConfig, TokenConfig, TriggerPolicyConfig, hash_token
-from mirrorbrain.mcp_server import create_http_app
+from mirrorbrain.config import (
+    MirrorBrainConfig,
+    TokenConfig,
+    TriggerPolicyConfig,
+    hash_token,
+    save_config,
+)
+from mirrorbrain.mcp_server import create_fastmcp, create_http_app
 from mirrorbrain.service import MirrorBrainService
 
 
@@ -271,3 +277,36 @@ def test_http_auth_trigger_descriptions_and_domain_isolation(live_mcp_server) ->
         )
         sec_ok = json.loads(r_sec_ok.json()["result"]["content"][0]["text"])
         assert sec_ok["ok"] is True
+
+
+def test_custom_domains_injected_into_mcp_schema(tmp_path: Path) -> None:
+    """Verify configured domain labels & descriptions dynamically inject into MCP instructions and tool schemas."""
+    cfg = MirrorBrainConfig(
+        vault_path=str(tmp_path / "vault"),
+        domains={
+            "all": "通用知识",
+            "work": "主业研发",
+            "side": "独立接单",
+            "study": "学习笔记",
+        },
+    )
+    cfg_path = tmp_path / "config.yaml"
+    vault_root = cfg.resolve_vault_path(cfg_path)
+    vault_root.mkdir(parents=True, exist_ok=True)
+    save_config(cfg, cfg_path)
+
+    service = MirrorBrainService(cfg, vault_root)
+    mcp = create_fastmcp(service)
+    assert "side (独立接单)" in (mcp.instructions or "")
+    assert "study (学习笔记)" in (mcp.instructions or "")
+
+    from mirrorbrain.mcp_server import (
+        build_vault_schema_guide,
+        format_domains_filter_hint,
+        format_domains_summary,
+    )
+
+    guide = build_vault_schema_guide(cfg.domains)
+    assert "DOMAINS: all (通用知识) | work (主业研发) | side (独立接单) | study (学习笔记) (or custom)." in guide
+    assert format_domains_filter_hint(cfg.domains) == "work | side | study"
+    assert "study (学习笔记)" in format_domains_summary(cfg.domains)

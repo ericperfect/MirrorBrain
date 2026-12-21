@@ -20,20 +20,42 @@ from mirrorbrain.watcher import VaultWatcher
 
 logger = logging.getLogger("mirrorbrain.mcp")
 
-FIXED_VAULT_SCHEMA_GUIDE = (
-    "FIXED VAULT SCHEMA (5 top-level buckets; subdirectories inside each are free-form):\n"
-    "- 01_me: Owner's identity, habits, boundaries, current focus "
-    "(ONLY brief:true files auto-load in mirror_brief; private health/finance stay brief:false).\n"
-    "- 02_people: Family, pets, colleagues, contacts (allergies, roles, preferences; NEVER mix with 01_me).\n"
-    "- 03_projects: Active/archived endeavors flat under 03_projects/<proj>/ "
-    "(_project.md rules override 01_me habits; distinguish work/side/self via domain & tags).\n"
-    "- 04_assets: Concrete machines, servers, repos, services, URLs, tools "
-    "(prefer mirror_lookup for exact zero-hallucination retrieval).\n"
-    "- 05_knowledge: Reusable SOPs, troubleshooting notes, methodology, ideas "
-    "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search).\n"
-    "- _logs: Periodic work logs grouped monthly (_logs/work/YYYY-MM.md, daily ## YYYY-MM-DD sections; "
-    "excluded from mirror_brief & default mirror_search; read via mirror_lookup(resource_type='log') / mirror_read for weekly/annual reports)."
-)
+def format_domains_summary(domains: dict[str, str] | None = None) -> str:
+    """Format configured domain labels and descriptions for MCP instructions/schemas."""
+    if not domains:
+        return "all | work | side | self | family"
+    return " | ".join(f"{k} ({v})" if v else k for k, v in domains.items())
+
+
+def format_domains_filter_hint(domains: dict[str, str] | None = None) -> str:
+    """Format non-'all' domain filter keys for read/search tool parameter hints."""
+    if not domains:
+        return "work | side | self | family"
+    keys = [k for k in domains if k != "all"]
+    return " | ".join(keys) if keys else " | ".join(domains)
+
+
+def build_vault_schema_guide(domains: dict[str, str] | None = None) -> str:
+    """Build fixed 5-bucket schema guide with dynamically configured domain meanings."""
+    dom_line = format_domains_summary(domains)
+    return (
+        "FIXED VAULT SCHEMA (5 top-level buckets; subdirectories inside each are free-form):\n"
+        "- 01_me: Owner's identity, habits, boundaries, current focus "
+        "(ONLY brief:true files auto-load in mirror_brief; private health/finance stay brief:false).\n"
+        "- 02_people: Family, pets, colleagues, contacts (allergies, roles, preferences; NEVER mix with 01_me).\n"
+        "- 03_projects: Active/archived endeavors flat under 03_projects/<proj>/ "
+        "(_project.md rules override 01_me habits; distinguish domains via `domain` & tags).\n"
+        "- 04_assets: Concrete machines, servers, repos, services, URLs, tools "
+        "(prefer mirror_lookup for exact zero-hallucination retrieval).\n"
+        "- 05_knowledge: Reusable SOPs, troubleshooting notes, methodology, ideas "
+        "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search).\n"
+        "- _logs: Periodic work logs grouped monthly (_logs/work/YYYY-MM.md, daily ## YYYY-MM-DD sections; "
+        "excluded from mirror_brief & default mirror_search; read via mirror_lookup(resource_type='log') / mirror_read for weekly/annual reports).\n"
+        f"DOMAINS: {dom_line} (or custom)."
+    )
+
+
+FIXED_VAULT_SCHEMA_GUIDE = build_vault_schema_guide()
 
 
 def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = False) -> str:
@@ -64,8 +86,11 @@ def build_trigger_gate_prefix(policy: TriggerPolicyConfig, *, is_write: bool = F
     return ""
 
 
-def build_server_instructions(policy: TriggerPolicyConfig) -> str:
-    """Generate dynamic MCP server handshake instructions from config.trigger_policy."""
+def build_server_instructions(
+    policy: TriggerPolicyConfig,
+    domains: dict[str, str] | None = None,
+) -> str:
+    """Generate dynamic MCP server handshake instructions from config.trigger_policy and config.domains."""
     kws = ", ".join(policy.keywords)
     wkws = ", ".join(policy.write_keywords)
 
@@ -100,9 +125,10 @@ def build_server_instructions(policy: TriggerPolicyConfig) -> str:
     else:
         gate_line = "AUTO MODE: Use tools judiciously only when personal context genuinely helps."
 
+    schema_guide = build_vault_schema_guide(domains)
     return (
         "MirrorBrain is the user's private Obsidian-backed digital mirror.\n"
-        f"{FIXED_VAULT_SCHEMA_GUIDE}\n"
+        f"{schema_guide}\n"
         f"{boot_line}\n"
         f"{gate_line}\n"
         "PROGRESSIVE DISCLOSURE: Prefer mirror_lookup for exact people/servers/projects; "
@@ -115,11 +141,16 @@ def build_server_instructions(policy: TriggerPolicyConfig) -> str:
     )
 
 
-def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
+def build_tool_descriptions(
+    policy: TriggerPolicyConfig,
+    domains: dict[str, str] | None = None,
+) -> dict[str, str]:
     """Generate dynamic descriptions for all 6 MirrorBrain MCP tools."""
     read_gate = build_trigger_gate_prefix(policy, is_write=False)
     write_gate = build_trigger_gate_prefix(policy, is_write=True)
     kws = ", ".join(policy.keywords)
+    domains_summary = format_domains_summary(domains)
+    domains_filter = format_domains_filter_hint(domains)
 
     if policy.bootstrap_brief == "manual":
         brief_desc = (
@@ -146,11 +177,13 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
         "mirror_brief": brief_desc,
         "mirror_lookup": (
             f"{read_gate}Exact zero-hallucination lookup by alias/type/project "
-            "(action: list | get | trace_project) for 02_people, 03_projects, and 04_assets (servers/repos/tools)."
+            "(action: list | get | trace_project) for 02_people, 03_projects, and 04_assets (servers/repos/tools). "
+            f"Domains: {domains_filter} (always retains 'all')."
         ),
         "mirror_search": (
             f"{read_gate}Chinese/English SAG2 2-hop search across all 5 buckets (especially 05_knowledge SOPs & "
             "linked notes) returning compact summaries and section lists (<=1000 tokens). "
+            f"Domains: {domains_filter} (always retains 'all'). "
             "Follow with mirror_read(section=...) for details."
         ),
         "mirror_read": (
@@ -160,6 +193,7 @@ def build_tool_descriptions(policy: TriggerPolicyConfig) -> dict[str, str]:
             f"{write_gate}Create, update, append_section, supersede old facts, or deprecate a note in the "
             "appropriate fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge | _logs) "
             "with Secret Guard + automatic Git commit. "
+            f"Domains: {domains_summary} (default 'all', or custom). "
             "For category='_logs', action='append_section' with id='log-work-YYYY-MM' & section='YYYY-MM-DD' "
             "auto-creates the monthly file if missing (no template read needed). "
             "Before creating a new card (action='create') in 01_me..05_knowledge, call "
@@ -182,8 +216,9 @@ def _to_json(data: dict[str, Any]) -> str:
 def create_fastmcp(service: MirrorBrainService) -> MCPServer:
     """Create and wire the 6-tool MCPServer (mcp v2) with dynamic trigger-word descriptions."""
     tp = service.config.trigger_policy
-    instructions = build_server_instructions(tp)
-    descs = build_tool_descriptions(tp)
+    domains = service.config.domains
+    instructions = build_server_instructions(tp, domains=domains)
+    descs = build_tool_descriptions(tp, domains=domains)
 
     mcp = MCPServer(
         name="MirrorBrain",
@@ -220,7 +255,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
         ] = None,
         domain: Annotated[
             str | None,
-            Field(description="Optional hard domain filter: work | side | self | family (always retains 'all')."),
+            Field(description="Optional hard domain filter (always retains 'all'; see tool description for configured domains)."),
         ] = None,
         project: Annotated[
             str | None,
@@ -274,7 +309,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
         ] = None,
         domain: Annotated[
             str | None,
-            Field(description="Optional hard domain filter: work | side | self | family (always retains universal 'all')."),
+            Field(description="Optional hard domain filter (always retains universal 'all'; see tool description for configured domains)."),
         ] = None,
         project: Annotated[
             str | None,
@@ -324,7 +359,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
         ] = None,
         domain: Annotated[
             str,
-            Field(description="Optional scope circle: all (default, universal) | work | side | self | family (or custom)."),
+            Field(description="Optional scope circle (default 'all'; see tool description for configured domains, or custom)."),
         ] = "all",
         project: str | None = None,
         category: Annotated[
