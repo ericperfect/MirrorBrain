@@ -312,8 +312,8 @@ def test_custom_domains_injected_into_mcp_schema(tmp_path: Path) -> None:
     assert "study (学习笔记)" in format_domains_summary(cfg.domains)
 
 
-def test_logs_upsert_and_overwrite_guard(tmp_path: Path) -> None:
-    """Verify _logs append_section upserts by `- **project**：` and update blocks dropping other projects."""
+def test_logs_pure_append_replace_line_and_overwrite_guard(tmp_path: Path) -> None:
+    """Verify append_section is pure append, replace_line edits/deletes exactly 1 line, and update guards drops."""
     cfg = MirrorBrainConfig(vault_path=str(tmp_path / "vault"))
     cfg_path = tmp_path / "config.yaml"
     vault_root = cfg.resolve_vault_path(cfg_path)
@@ -331,7 +331,18 @@ def test_logs_upsert_and_overwrite_guard(tmp_path: Path) -> None:
     )
     assert r1["ok"] is True
 
+    # Pure append allows multiple entries for the same project on the same day
     r2 = service.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-a**：补充全量单测",
+    )
+    assert r2["ok"] is True
+
+    r3 = service.write(
         action="append_section",
         category="_logs",
         id="log-work-2026-12",
@@ -339,27 +350,58 @@ def test_logs_upsert_and_overwrite_guard(tmp_path: Path) -> None:
         section="2026-12-22",
         content="- **project-b**：修复线上鉴权",
     )
-    assert r2["ok"] is True
-    assert r2["appended_projects"] == ["project-b"]
+    assert r3["ok"] is True
 
-    # Repeated append_section for project-a must replace in place and preserve project-b
-    r3 = service.write(
-        action="append_section",
+    doc = service.read(ids=["log-work-2026-12"], section="2026-12-22")["documents"][0]["content"]
+    assert doc.count("**project-a**") == 2
+    assert "完成初版接口" in doc
+    assert "补充全量单测" in doc
+    assert "修复线上鉴权" in doc
+
+    # Ambiguous replace_line must fail safely without modifying anything
+    amb = service.write(
+        action="replace_line",
         category="_logs",
         id="log-work-2026-12",
         domain="work",
         section="2026-12-22",
-        content="- **project-a**：完成初版接口与全量单测",
+        match="project-a",
+        content="- **project-a**：不应写入",
     )
-    assert r3["ok"] is True
-    assert r3["replaced_projects"] == ["project-a"]
+    assert amb["ok"] is False
+    assert "Ambiguous match" in amb["error"]
 
-    doc = service.read(ids=["log-work-2026-12"], section="2026-12-22")["documents"][0]["content"]
-    assert "完成初版接口与全量单测" in doc
-    assert "修复线上鉴权" in doc
-    assert doc.count("**project-a**") == 1
+    # Unique replace_line updates exactly that one line
+    rep = service.write(
+        action="replace_line",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        match="完成初版接口",
+        content="- **project-a**：完成初版接口与文档",
+    )
+    assert rep["ok"] is True
+    assert "完成初版接口" in rep["replaced_line"]
 
-    # Direct update dropping project-b must be blocked
+    # Unique replace_line with blank content deletes only that one line
+    deleted = service.write(
+        action="replace_line",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        match="补充全量单测",
+        content="",
+    )
+    assert deleted["ok"] is True
+
+    doc_after = service.read(ids=["log-work-2026-12"], section="2026-12-22")["documents"][0]["content"]
+    assert "完成初版接口与文档" in doc_after
+    assert "补充全量单测" not in doc_after
+    assert "修复线上鉴权" in doc_after
+
+    # Direct update dropping project-b must still be blocked
     blocked = service.write(
         action="update",
         category="_logs",
@@ -371,14 +413,3 @@ def test_logs_upsert_and_overwrite_guard(tmp_path: Path) -> None:
     assert blocked["ok"] is False
     assert blocked["blocked_by"] == "log_overwrite_guard"
     assert blocked["missing_projects"] == ["project-b"]
-
-    # Update preserving both projects succeeds
-    ok_upd = service.write(
-        action="update",
-        category="_logs",
-        id="log-work-2026-12",
-        domain="work",
-        section="2026-12-22",
-        content="- **project-a**：合并更新 A\n- **project-b**：修复线上鉴权",
-    )
-    assert ok_upd["ok"] is True

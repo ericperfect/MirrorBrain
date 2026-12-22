@@ -471,56 +471,51 @@ def check_log_section_dropped_keys(body: str, section_title: str, new_content: s
     return [label for key, label in existing_keys.items() if key not in incoming_keys]
 
 
-def upsert_log_section(
+def replace_single_line(
     body: str,
-    section_title: str,
-    new_content: str,
-) -> tuple[str, list[str], list[str]]:
-    """Upsert bullet lines in a _logs date section by `- **project**：` key.
+    section_title: str | None,
+    match: str,
+    new_line: str,
+) -> tuple[str, str]:
+    """Surgically replace (or delete if new_line is blank) exactly one line matching `match`.
 
-    Existing matching project lines are replaced in place; unseen lines are appended.
-    Returns (updated_body, replaced_keys, appended_keys).
+    If `section_title` is given, restricts matching to that section.
+    Raises ValueError if 0 or >1 lines match so callers never silently edit the wrong line.
+    Returns (updated_body, previous_line).
     """
+    needle = match.strip()
+    if not needle:
+        raise ValueError("`match` must be a non-empty substring for replace_line.")
+
     lines = body.replace("\r\n", "\n").splitlines()
-    start_idx, end_idx = _find_section_bounds(lines, section_title)
-    incoming_lines = [ln.rstrip() for ln in new_content.replace("\r\n", "\n").splitlines() if ln.strip()]
-    if start_idx is None:
-        base = body.rstrip("\n")
-        prefix = f"{base}\n\n" if base else ""
-        appended = [k for ln in incoming_lines if (k := _extract_log_project_key(ln))]
-        return f"{prefix}## {section_title.strip()}\n" + "\n".join(incoming_lines) + "\n", [], appended
+    if section_title:
+        start_idx, end_idx = _find_section_bounds(lines, section_title)
+        if start_idx is None:
+            raise ValueError(f"Section '{section_title}' not found.")
+        search_range = range(start_idx + 1, end_idx)
+    else:
+        search_range = range(len(lines))
 
-    heading_line = lines[start_idx]
-    existing_lines = [ln for ln in lines[start_idx + 1 : end_idx] if ln.strip()]
+    hit_indices = [i for i in search_range if needle in lines[i]]
+    if len(hit_indices) == 0:
+        raise ValueError(f"No line matched {needle!r}.")
+    if len(hit_indices) > 1:
+        candidates = [lines[i].strip() for i in hit_indices[:5]]
+        raise ValueError(
+            f"Ambiguous match {needle!r}: matched {len(hit_indices)} lines; "
+            f"provide a more specific substring. Candidates: {candidates}"
+        )
 
-    # Track the first index of each project key so repeated updates converge cleanly
-    key_to_idx: dict[str, int] = {}
-    for idx, ln in enumerate(existing_lines):
-        key = _extract_log_project_key(ln)
-        if key is not None and key not in key_to_idx:
-            key_to_idx[key] = idx
+    idx = hit_indices[0]
+    old_line = lines[idx]
+    replacement = new_line.replace("\r\n", "\n").strip()
+    if replacement:
+        lines[idx] = replacement
+    else:
+        del lines[idx]
 
-    replaced_keys: list[str] = []
-    appended_keys: list[str] = []
-    for inc in incoming_lines:
-        m = _LOG_PROJECT_LINE_RE.match(inc)
-        if m:
-            raw_label = re.sub(r"\s+", " ", m.group(1).strip())
-            key = raw_label.lower()
-            if key in key_to_idx:
-                existing_lines[key_to_idx[key]] = inc
-                if raw_label not in replaced_keys:
-                    replaced_keys.append(raw_label)
-            else:
-                key_to_idx[key] = len(existing_lines)
-                existing_lines.append(inc)
-                appended_keys.append(raw_label)
-        else:
-            existing_lines.append(inc)
-
-    merged = "\n".join(existing_lines).strip()
-    rebuilt = lines[:start_idx] + [heading_line, merged, ""] + lines[end_idx:]
-    return "\n".join(rebuilt).rstrip("\n") + "\n", replaced_keys, appended_keys
+    updated = "\n".join(lines).rstrip("\n")
+    return (updated + "\n") if updated else "", old_line
 
 
 def iter_vault_markdown_files(vault_root: Path) -> list[Path]:

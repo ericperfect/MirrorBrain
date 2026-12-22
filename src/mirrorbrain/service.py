@@ -19,10 +19,10 @@ from mirrorbrain.vault import (
     now_iso,
     parse_document_file,
     render_markdown,
+    replace_single_line,
     resolve_target_rel_path,
     slugify,
     update_or_append_section,
-    upsert_log_section,
     write_text_atomic,
 )
 from mirrorbrain.versioning import GitVersionManager
@@ -202,6 +202,7 @@ class MirrorBrainService:
         project: str | None = None,
         category: str | None = None,
         section: str | None = None,
+        match: str | None = None,
         aliases: list[str] | None = None,
         tags: list[str] | None = None,
         summary: str | None = None,
@@ -297,7 +298,7 @@ class MirrorBrainService:
             or (id and id.lower().startswith("log-"))
         )
 
-        if action in ("update", "append_section"):
+        if action in ("update", "append_section", "replace_line"):
             if not existing_row and is_log_write:
                 # Resolve canonical monthly log path (e.g. _logs/work/2026-12.md); reuse if already on disk
                 m_month = re.search(r"(\d{4}-\d{2})", id or "") or re.search(
@@ -414,14 +415,18 @@ class MirrorBrainService:
             fm["updated_at"] = ts
 
             is_log_doc = existing_row["category"] == "_logs" or fm["type"] == "log"
-            replaced_log_projects: list[str] = []
-            appended_log_projects: list[str] = []
-            if section:
-                if is_log_doc and action == "append_section":
-                    new_body, replaced_log_projects, appended_log_projects = upsert_log_section(
-                        rec.body, section, content
+            replaced_line_prev: str | None = None
+            if action == "replace_line":
+                if not match:
+                    return {"ok": False, "error": "`match` is required for action='replace_line'."}
+                try:
+                    new_body, replaced_line_prev = replace_single_line(
+                        rec.body, section, match, content
                     )
-                elif is_log_doc and action == "update":
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+            elif section:
+                if is_log_doc and action == "update":
                     missing = check_log_section_dropped_keys(rec.body, section, content)
                     if missing:
                         self.audit.log(
@@ -438,7 +443,7 @@ class MirrorBrainService:
                             "error": (
                                 f"Refused to overwrite section '{section}' in {rec.id}: "
                                 f"would drop existing project line(s) {missing}. "
-                                "Use action='append_section' to auto-upsert a single project line safely, "
+                                "Use action='replace_line' with `match` to edit a single line safely, "
                                 "or call mirror_read on this section first and keep all existing projects."
                             ),
                         }
@@ -476,10 +481,8 @@ class MirrorBrainService:
             }
             if pre_snap:
                 res["manual_snapshot_commit"] = pre_snap
-            if replaced_log_projects:
-                res["replaced_projects"] = replaced_log_projects
-            if appended_log_projects:
-                res["appended_projects"] = appended_log_projects
+            if replaced_line_prev is not None:
+                res["replaced_line"] = replaced_line_prev
             if guard_msg:
                 res["warning"] = guard_msg
             return res

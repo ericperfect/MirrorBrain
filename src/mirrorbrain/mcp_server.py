@@ -51,7 +51,7 @@ def build_vault_schema_guide(domains: dict[str, str] | None = None) -> str:
         "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search).\n"
         "- _logs: Periodic work logs grouped monthly (_logs/work/YYYY-MM.md, daily ## YYYY-MM-DD sections; "
         "excluded from mirror_brief & default mirror_search; read via mirror_lookup(resource_type='log') / mirror_read for weekly/annual reports; "
-        "use action='append_section' to auto-upsert a single `- **project**：...` line safely—`update` blocks dropping other projects' lines).\n"
+        "use action='append_section' to append, action='replace_line' (with `match`) to edit/delete 1 exact line—`update` blocks dropping other projects' lines).\n"
         f"DOMAINS: {dom_line} (or custom)."
     )
 
@@ -196,7 +196,8 @@ def build_tool_descriptions(
             "with Secret Guard + automatic Git commit. "
             f"Domains: {domains_summary} (default 'all', or custom). "
             "For category='_logs', use action='append_section' with id='log-work-YYYY-MM' & section='YYYY-MM-DD' "
-            "(auto-creates the monthly file if missing and auto-upserts matching `- **project**：...` lines in place without touching other projects; no template read needed). "
+            "(pure append, auto-creates the monthly file if missing; no template read needed). "
+            "Use action='replace_line' with `match` (unique substring) + `content` to surgically replace 1 line (or blank `content` to delete that line). "
             "action='update' on a `_logs` date section blocks any write that would silently drop other existing project lines. "
             "Before creating a new card (action='create') in 01_me..05_knowledge, call "
             "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
@@ -350,7 +351,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
     def mirror_write(
         action: Annotated[
             str,
-            Field(description="create | update | append_section | supersede | deprecate"),
+            Field(description="create | update | append_section | replace_line | supersede | deprecate"),
         ] = "create",
         id: str | None = None,
         title: str | None = None,
@@ -376,6 +377,10 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
             ),
         ] = None,
         section: str | None = None,
+        match: Annotated[
+            str | None,
+            Field(description="Unique substring locating the single line to replace or delete (required for action='replace_line')."),
+        ] = None,
         aliases: list[str] | None = None,
         tags: list[str] | None = None,
         summary: str | None = None,
@@ -399,6 +404,7 @@ def create_fastmcp(service: MirrorBrainService) -> MCPServer:
                 project=project,
                 category=category,
                 section=section,
+                match=match,
                 aliases=aliases,
                 tags=tags,
                 summary=summary,
