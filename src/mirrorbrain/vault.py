@@ -413,6 +413,116 @@ def update_or_append_section(body: str, section_title: str, new_content: str, *,
     return "\n".join(rebuilt).rstrip("\n") + "\n"
 
 
+_LOG_PROJECT_LINE_RE = re.compile(r"^\s*[-*]\s+\*\*([^*]+?)\*\*\s*[:：]")
+
+
+def _extract_log_project_key(line: str) -> str | None:
+    """Extract normalized project key from a work-log bullet line like `- **proj**：...`."""
+    m = _LOG_PROJECT_LINE_RE.match(line)
+    if not m:
+        return None
+    return re.sub(r"\s+", " ", m.group(1).strip()).lower()
+
+
+def _find_section_bounds(lines: list[str], section_title: str) -> tuple[int | None, int]:
+    """Locate (start_idx, end_idx) of a markdown section heading (>= H2)."""
+    target_norm = section_title.strip().lower()
+    start_idx: int | None = None
+    end_idx = len(lines)
+    heading_level = 2
+
+    for i, line in enumerate(lines):
+        m = _HEADING_RE.match(line)
+        if not m:
+            continue
+        lvl = len(m.group(1))
+        name = m.group(2).strip().lower()
+        if start_idx is None:
+            if lvl >= 2 and name == target_norm:
+                start_idx = i
+                heading_level = lvl
+        elif lvl <= heading_level:
+            end_idx = i
+            break
+    return start_idx, end_idx
+
+
+def check_log_section_dropped_keys(body: str, section_title: str, new_content: str) -> list[str]:
+    """Return project keys present in an existing _logs section that would be dropped by replacing it."""
+    lines = body.replace("\r\n", "\n").splitlines()
+    start_idx, end_idx = _find_section_bounds(lines, section_title)
+    if start_idx is None:
+        return []
+    existing_keys: dict[str, str] = {}
+    for line in lines[start_idx + 1 : end_idx]:
+        m = _LOG_PROJECT_LINE_RE.match(line)
+        if m:
+            raw_label = re.sub(r"\s+", " ", m.group(1).strip())
+            existing_keys.setdefault(raw_label.lower(), raw_label)
+    if not existing_keys:
+        return []
+
+    incoming_keys: set[str] = set()
+    for line in new_content.replace("\r\n", "\n").splitlines():
+        key = _extract_log_project_key(line)
+        if key:
+            incoming_keys.add(key)
+
+    return [label for key, label in existing_keys.items() if key not in incoming_keys]
+
+
+def upsert_log_section(
+    body: str,
+    section_title: str,
+    new_content: str,
+) -> tuple[str, list[str], list[str]]:
+    """Upsert bullet lines in a _logs date section by `- **project**：` key.
+
+    Existing matching project lines are replaced in place; unseen lines are appended.
+    Returns (updated_body, replaced_keys, appended_keys).
+    """
+    lines = body.replace("\r\n", "\n").splitlines()
+    start_idx, end_idx = _find_section_bounds(lines, section_title)
+    incoming_lines = [ln.rstrip() for ln in new_content.replace("\r\n", "\n").splitlines() if ln.strip()]
+    if start_idx is None:
+        base = body.rstrip("\n")
+        prefix = f"{base}\n\n" if base else ""
+        appended = [k for ln in incoming_lines if (k := _extract_log_project_key(ln))]
+        return f"{prefix}## {section_title.strip()}\n" + "\n".join(incoming_lines) + "\n", [], appended
+
+    heading_line = lines[start_idx]
+    existing_lines = [ln for ln in lines[start_idx + 1 : end_idx] if ln.strip()]
+
+    # Track the first index of each project key so repeated updates converge cleanly
+    key_to_idx: dict[str, int] = {}
+    for idx, ln in enumerate(existing_lines):
+        key = _extract_log_project_key(ln)
+        if key is not None and key not in key_to_idx:
+            key_to_idx[key] = idx
+
+    replaced_keys: list[str] = []
+    appended_keys: list[str] = []
+    for inc in incoming_lines:
+        m = _LOG_PROJECT_LINE_RE.match(inc)
+        if m:
+            raw_label = re.sub(r"\s+", " ", m.group(1).strip())
+            key = raw_label.lower()
+            if key in key_to_idx:
+                existing_lines[key_to_idx[key]] = inc
+                if raw_label not in replaced_keys:
+                    replaced_keys.append(raw_label)
+            else:
+                key_to_idx[key] = len(existing_lines)
+                existing_lines.append(inc)
+                appended_keys.append(raw_label)
+        else:
+            existing_lines.append(inc)
+
+    merged = "\n".join(existing_lines).strip()
+    rebuilt = lines[:start_idx] + [heading_line, merged, ""] + lines[end_idx:]
+    return "\n".join(rebuilt).rstrip("\n") + "\n", replaced_keys, appended_keys
+
+
 def iter_vault_markdown_files(vault_root: Path) -> list[Path]:
     """Return sorted list of all Markdown files in vault_root excluding system dirs."""
     if not vault_root.exists():

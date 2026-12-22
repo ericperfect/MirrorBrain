@@ -14,6 +14,7 @@ from mirrorbrain.models import TokenPolicy
 from mirrorbrain.scanner import SecretGuard
 from mirrorbrain.search import SearchEngine, create_scorer
 from mirrorbrain.vault import (
+    check_log_section_dropped_keys,
     init_vault_structure,
     now_iso,
     parse_document_file,
@@ -21,6 +22,7 @@ from mirrorbrain.vault import (
     resolve_target_rel_path,
     slugify,
     update_or_append_section,
+    upsert_log_section,
     write_text_atomic,
 )
 from mirrorbrain.versioning import GitVersionManager
@@ -411,10 +413,40 @@ class MirrorBrainService:
             fm["version"] = rec.version + 1
             fm["updated_at"] = ts
 
+            is_log_doc = existing_row["category"] == "_logs" or fm["type"] == "log"
+            replaced_log_projects: list[str] = []
+            appended_log_projects: list[str] = []
             if section:
-                new_body = update_or_append_section(
-                    rec.body, section, content, append=(action == "append_section")
-                )
+                if is_log_doc and action == "append_section":
+                    new_body, replaced_log_projects, appended_log_projects = upsert_log_section(
+                        rec.body, section, content
+                    )
+                elif is_log_doc and action == "update":
+                    missing = check_log_section_dropped_keys(rec.body, section, content)
+                    if missing:
+                        self.audit.log(
+                            token_name=pol.name,
+                            tool="mirror_write",
+                            args={"action": action, "id": rec.id, "section": section, "missing_projects": missing},
+                            status="blocked_log_overwrite",
+                            duration_ms=(timed_call() - t0) * 1000,
+                        )
+                        return {
+                            "ok": False,
+                            "blocked_by": "log_overwrite_guard",
+                            "missing_projects": missing,
+                            "error": (
+                                f"Refused to overwrite section '{section}' in {rec.id}: "
+                                f"would drop existing project line(s) {missing}. "
+                                "Use action='append_section' to auto-upsert a single project line safely, "
+                                "or call mirror_read on this section first and keep all existing projects."
+                            ),
+                        }
+                    new_body = update_or_append_section(rec.body, section, content, append=False)
+                else:
+                    new_body = update_or_append_section(
+                        rec.body, section, content, append=(action == "append_section")
+                    )
             elif action == "append_section":
                 new_body = f"{rec.body.rstrip()}\n\n{content.strip()}\n"
             else:
@@ -444,6 +476,10 @@ class MirrorBrainService:
             }
             if pre_snap:
                 res["manual_snapshot_commit"] = pre_snap
+            if replaced_log_projects:
+                res["replaced_projects"] = replaced_log_projects
+            if appended_log_projects:
+                res["appended_projects"] = appended_log_projects
             if guard_msg:
                 res["warning"] = guard_msg
             return res

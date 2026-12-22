@@ -310,3 +310,75 @@ def test_custom_domains_injected_into_mcp_schema(tmp_path: Path) -> None:
     assert "DOMAINS: all (通用知识) | work (主业研发) | side (独立接单) | study (学习笔记) (or custom)." in guide
     assert format_domains_filter_hint(cfg.domains) == "work | side | study"
     assert "study (学习笔记)" in format_domains_summary(cfg.domains)
+
+
+def test_logs_upsert_and_overwrite_guard(tmp_path: Path) -> None:
+    """Verify _logs append_section upserts by `- **project**：` and update blocks dropping other projects."""
+    cfg = MirrorBrainConfig(vault_path=str(tmp_path / "vault"))
+    cfg_path = tmp_path / "config.yaml"
+    vault_root = cfg.resolve_vault_path(cfg_path)
+    vault_root.mkdir(parents=True, exist_ok=True)
+    save_config(cfg, cfg_path)
+    service = MirrorBrainService(cfg, vault_root)
+
+    r1 = service.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-a**：完成初版接口",
+    )
+    assert r1["ok"] is True
+
+    r2 = service.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-b**：修复线上鉴权",
+    )
+    assert r2["ok"] is True
+    assert r2["appended_projects"] == ["project-b"]
+
+    # Repeated append_section for project-a must replace in place and preserve project-b
+    r3 = service.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-a**：完成初版接口与全量单测",
+    )
+    assert r3["ok"] is True
+    assert r3["replaced_projects"] == ["project-a"]
+
+    doc = service.read(ids=["log-work-2026-12"], section="2026-12-22")["documents"][0]["content"]
+    assert "完成初版接口与全量单测" in doc
+    assert "修复线上鉴权" in doc
+    assert doc.count("**project-a**") == 1
+
+    # Direct update dropping project-b must be blocked
+    blocked = service.write(
+        action="update",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-a**：只保留 A",
+    )
+    assert blocked["ok"] is False
+    assert blocked["blocked_by"] == "log_overwrite_guard"
+    assert blocked["missing_projects"] == ["project-b"]
+
+    # Update preserving both projects succeeds
+    ok_upd = service.write(
+        action="update",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-22",
+        content="- **project-a**：合并更新 A\n- **project-b**：修复线上鉴权",
+    )
+    assert ok_upd["ok"] is True

@@ -51,7 +51,7 @@ def build_vault_schema_guide(domains: dict[str, str] | None = None) -> str:
         "(recent titles truncated in mirror_brief index_map.knowledge; full search via mirror_search).\n"
         "- _logs: Periodic work logs grouped monthly (_logs/work/YYYY-MM.md, daily ## YYYY-MM-DD sections; "
         "excluded from mirror_brief & default mirror_search; read via mirror_lookup(resource_type='log') / mirror_read for weekly/annual reports; "
-        "ALWAYS use action='append_section' to add entries—action='update' replaces the entire section and can wipe other projects' lines).\n"
+        "use action='append_section' to auto-upsert a single `- **project**：...` line safely—`update` blocks dropping other projects' lines).\n"
         f"DOMAINS: {dom_line} (or custom)."
     )
 
@@ -195,10 +195,9 @@ def build_tool_descriptions(
             "appropriate fixed bucket (01_me | 02_people | 03_projects | 04_assets | 05_knowledge | _logs) "
             "with Secret Guard + automatic Git commit. "
             f"Domains: {domains_summary} (default 'all', or custom). "
-            "For category='_logs', ALWAYS use action='append_section' with id='log-work-YYYY-MM' & section='YYYY-MM-DD' "
-            "(auto-creates the monthly file if missing; no template read needed). "
-            "CRITICAL: action='update' with `section` REPLACES the entire section—NEVER call `update` on a `_logs` date section "
-            "without first calling mirror_read on that exact section and preserving all other projects' lines. "
+            "For category='_logs', use action='append_section' with id='log-work-YYYY-MM' & section='YYYY-MM-DD' "
+            "(auto-creates the monthly file if missing and auto-upserts matching `- **project**：...` lines in place without touching other projects; no template read needed). "
+            "action='update' on a `_logs` date section blocks any write that would silently drop other existing project lines. "
             "Before creating a new card (action='create') in 01_me..05_knowledge, call "
             "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
             "exact Markdown & meta template in _templates/ (or mirror_lookup(resource_type='template') "
