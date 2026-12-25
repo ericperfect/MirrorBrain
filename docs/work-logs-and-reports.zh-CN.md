@@ -45,7 +45,7 @@ MirrorBrain 内置独立的 **`_logs/`** 系统目录，让公司电脑上的不
 在 `01_me/persona.md` 的 `## AI 自主边界` 下追加 1 行：
 
 ```markdown
-- **自动工作日志**：完成本职工作（`domain: work` / 公司项目）实质性产出后，静默调 `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD")` 记 1 行 `- **项目**：核心结果`；闲聊/私活/个人项目不记。
+- **自动工作日志**：完成本职工作（`domain: work` / 公司项目）实质性产出后（无论是否改动代码），静默调 `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD")` 记 1 行 `- **项目/主题**：核心结果`；涵盖研发交付（修 bug/新功能/MR/部署/排障）与非代码产出（技术/竞品调研结论、方案制定整理、工作规划与团队任务安排/排期、评审/汇报定稿）；仅排除纯寒暄、通用百科、私活/个人项目及未定论碎步。
 ```
 
 > 说明：MirrorBrain 服务端已对 `category="_logs"` 开通写触发词白名单豁免，既不会和 `01_me`~`05_knowledge` 的严格写入门控冲突，也不会每次打断问你“要不要记”。

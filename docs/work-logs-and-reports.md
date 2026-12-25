@@ -45,7 +45,7 @@ MirrorBrain ships a dedicated **`_logs/`** system folder designed to capture bri
 Add one line under `## AI Boundaries` / `## AI 自主边界` in `01_me/persona.md`:
 
 ```markdown
-- **Auto Work Log**: After completing a substantive work deliverable (`domain: work` / work projects), silently call `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD")` to append 1 concise outcome line (`- **project**: key result`). Skip casual Q&A, intermediate steps, side projects, and personal chats.
+- **Auto Work Log**: After completing a substantive work deliverable (`domain: work` / work projects) — whether or not code changed — silently call `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD")` to append 1 concise outcome line (`- **project/topic**: key result`). Cover both engineering delivery (bug fixes, features, MR reviews/merges, deployments, troubleshooting) and non-code deliverables (technical/competitor research, proposals/design docs, roadmaps, team planning/scheduling, finalized reviews/reports). Skip only casual greetings, generic Q&A, side/personal projects, and inconclusive intermediate steps.
 ```
 
 ### Step B (Recommended on Work PC Only): 2-Line Local Client Boost
