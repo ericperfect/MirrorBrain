@@ -15,6 +15,8 @@ from mirrorbrain.scanner import SecretGuard
 from mirrorbrain.search import SearchEngine, create_scorer
 from mirrorbrain.vault import (
     check_log_section_dropped_keys,
+    filter_duplicate_section_lines,
+    find_latest_unconsolidated_log_section,
     init_vault_structure,
     now_iso,
     parse_document_file,
@@ -57,6 +59,71 @@ class MirrorBrainService:
             default_search_tokens=config.retrieval.default_search_tokens,
             default_read_tokens=config.retrieval.default_read_tokens,
         )
+        # In-memory leases & anti-nag counters for automatic cross-day _logs consolidation
+        self._consolidation_leases: dict[tuple[str, str], float] = {}
+        self._consolidation_prompts: dict[tuple[str, str], int] = {}
+        self._consolidation_lease_ttl: float = 300.0
+        self._consolidation_max_prompts: int = 2
+
+    def _check_pending_log_consolidation(
+        self,
+        *,
+        doc_id: str,
+        file_path: Path,
+        body: str,
+        fm: dict[str, Any],
+        write_date: str,
+    ) -> dict[str, Any] | None:
+        """Return a one-time consolidation payload for the most recent past unconsolidated log day."""
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", write_date):
+            return None
+
+        candidates: list[tuple[str, str, dict[str, Any]]] = [(doc_id, body, fm)]
+        # Cross-month fallback: also inspect the immediately preceding monthly log file
+        if file_path.parent.exists():
+            prev_files = sorted(
+                (p for p in file_path.parent.glob("*.md") if p.name < file_path.name),
+                key=lambda p: p.name,
+                reverse=True,
+            )
+            if prev_files:
+                prev_rec = parse_document_file(self.vault_root, prev_files[0])
+                candidates.append((prev_rec.id, prev_rec.body, dict(prev_rec.raw_frontmatter)))
+
+        now_mono = timed_call()
+        for cand_id, cand_body, cand_fm in candidates:
+            done_dates = {str(d) for d in (cand_fm.get("consolidated_dates") or [])}
+            found = find_latest_unconsolidated_log_section(
+                cand_body,
+                before_date=write_date,
+                consolidated_dates=done_dates,
+                min_entries=2,
+            )
+            if not found:
+                continue
+            target_date, sec_content, entry_count = found
+            key = (cand_id, target_date)
+            if now_mono < self._consolidation_leases.get(key, 0.0):
+                return None
+            prompted = self._consolidation_prompts.get(key, 0)
+            if prompted >= self._consolidation_max_prompts:
+                return None
+            self._consolidation_leases[key] = now_mono + self._consolidation_lease_ttl
+            self._consolidation_prompts[key] = prompted + 1
+            return {
+                "id": cand_id,
+                "section": target_date,
+                "entry_count": entry_count,
+                "content": sec_content,
+                "instruction": (
+                    f"{target_date} has {entry_count} raw log entries and has not been consolidated yet. "
+                    "Silently deduplicate/merge overlapping entries (e.g. repeated experiments or MR recaps of "
+                    "already-logged work) and unify project naming — do NOT cap the total line count and "
+                    "preserve ALL distinct work items & metrics — then call "
+                    f"mirror_write(action='update', category='_logs', id='{cand_id}', section='{target_date}', content=...) once."
+                ),
+            }
+        return None
 
     def _policy(self, policy: TokenPolicy | None) -> TokenPolicy:
         return policy or get_current_policy()
@@ -378,6 +445,16 @@ class MirrorBrainService:
                         "version": 1,
                         "git_commit": commit_hash,
                     }
+                    if section:
+                        pending = self._check_pending_log_consolidation(
+                            doc_id=new_id,
+                            file_path=file_path,
+                            body=body_log,
+                            fm=fm_log,
+                            write_date=section.strip(),
+                        )
+                        if pending:
+                            out_log["pending_consolidation"] = pending
                     if guard_msg:
                         out_log["warning"] = guard_msg
                     return out_log
@@ -390,12 +467,13 @@ class MirrorBrainService:
                 existing_row["rel_path"], f"before {action} {existing_row['id']}"
             )
             rec = parse_document_file(self.vault_root, file_path)
+            is_log_doc = existing_row["category"] == "_logs" or (doc_type or rec.doc_type) == "log"
             fm = dict(rec.raw_frontmatter)
             fm["id"] = rec.id
             fm["type"] = doc_type or rec.doc_type
             fm["title"] = title or rec.title
             fm["domain"] = fm.get("domain") or rec.domain
-            if project is not None:
+            if project is not None and not is_log_doc:
                 fm["project"] = project
             if aliases:
                 merged_aliases = list(dict.fromkeys([*(fm.get("aliases") or []), *aliases]))
@@ -414,8 +492,8 @@ class MirrorBrainService:
             fm["version"] = rec.version + 1
             fm["updated_at"] = ts
 
-            is_log_doc = existing_row["category"] == "_logs" or fm["type"] == "log"
             replaced_line_prev: str | None = None
+            consolidated_date_marked: str | None = None
             if action == "replace_line":
                 if not match:
                     return {"ok": False, "error": "`match` is required for action='replace_line'."}
@@ -426,28 +504,57 @@ class MirrorBrainService:
                 except ValueError as exc:
                     return {"ok": False, "error": str(exc)}
             elif section:
+                sec_clean = section.strip()
                 if is_log_doc and action == "update":
-                    missing = check_log_section_dropped_keys(rec.body, section, content)
-                    if missing:
-                        self.audit.log(
-                            token_name=pol.name,
-                            tool="mirror_write",
-                            args={"action": action, "id": rec.id, "section": section, "missing_projects": missing},
-                            status="blocked_log_overwrite",
-                            duration_ms=(timed_call() - t0) * 1000,
-                        )
-                        return {
-                            "ok": False,
-                            "blocked_by": "log_overwrite_guard",
-                            "missing_projects": missing,
-                            "error": (
-                                f"Refused to overwrite section '{section}' in {rec.id}: "
-                                f"would drop existing project line(s) {missing}. "
-                                "Use action='replace_line' with `match` to edit a single line safely, "
-                                "or call mirror_read on this section first and keep all existing projects."
-                            ),
-                        }
+                    lease_key = (rec.id, sec_clean)
+                    has_lease = timed_call() < self._consolidation_leases.get(lease_key, 0.0)
+                    if has_lease:
+                        if not content.strip():
+                            return {
+                                "ok": False,
+                                "error": f"Refused empty consolidation write for '{sec_clean}' in {rec.id}.",
+                            }
+                    else:
+                        missing = check_log_section_dropped_keys(rec.body, section, content)
+                        if missing:
+                            self.audit.log(
+                                token_name=pol.name,
+                                tool="mirror_write",
+                                args={"action": action, "id": rec.id, "section": section, "missing_projects": missing},
+                                status="blocked_log_overwrite",
+                                duration_ms=(timed_call() - t0) * 1000,
+                            )
+                            return {
+                                "ok": False,
+                                "blocked_by": "log_overwrite_guard",
+                                "missing_projects": missing,
+                                "error": (
+                                    f"Refused to overwrite section '{section}' in {rec.id}: "
+                                    f"would drop existing project line(s) {missing}. "
+                                    "Use action='replace_line' with `match` to edit a single line safely, "
+                                    "or call mirror_read on this section first and keep all existing projects."
+                                ),
+                            }
                     new_body = update_or_append_section(rec.body, section, content, append=False)
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sec_clean) and (has_lease or sec_clean < ts[:10]):
+                        done_list = list(dict.fromkeys([*(fm.get("consolidated_dates") or []), sec_clean]))
+                        done_list.sort()
+                        fm["consolidated_dates"] = done_list
+                        self._consolidation_leases.pop(lease_key, None)
+                        self._consolidation_prompts.pop(lease_key, None)
+                        consolidated_date_marked = sec_clean
+                elif is_log_doc and action == "append_section":
+                    deduped = filter_duplicate_section_lines(rec.body, section, content)
+                    if not deduped:
+                        return {
+                            "ok": True,
+                            "action": action,
+                            "id": rec.id,
+                            "rel_path": existing_row["rel_path"],
+                            "version": rec.version,
+                            "deduplicated": True,
+                        }
+                    new_body = update_or_append_section(rec.body, section, deduped, append=True)
                 else:
                     new_body = update_or_append_section(
                         rec.body, section, content, append=(action == "append_section")
@@ -483,6 +590,18 @@ class MirrorBrainService:
                 res["manual_snapshot_commit"] = pre_snap
             if replaced_line_prev is not None:
                 res["replaced_line"] = replaced_line_prev
+            if consolidated_date_marked:
+                res["consolidated_date"] = consolidated_date_marked
+            if is_log_doc and action == "append_section" and section:
+                pending = self._check_pending_log_consolidation(
+                    doc_id=rec.id,
+                    file_path=file_path,
+                    body=new_body,
+                    fm=fm,
+                    write_date=section.strip(),
+                )
+                if pending:
+                    res["pending_consolidation"] = pending
             if guard_msg:
                 res["warning"] = guard_msg
             return res

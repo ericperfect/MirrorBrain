@@ -471,6 +471,74 @@ def check_log_section_dropped_keys(body: str, section_title: str, new_content: s
     return [label for key, label in existing_keys.items() if key not in incoming_keys]
 
 
+_LOG_DATE_SECTION_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
+
+
+def filter_duplicate_section_lines(body: str, section_title: str, new_content: str) -> str:
+    """Drop incoming lines that already exist verbatim in `section_title` (preserves order)."""
+    lines = body.replace("\r\n", "\n").splitlines()
+    start_idx, end_idx = _find_section_bounds(lines, section_title)
+    if start_idx is None:
+        return new_content.strip()
+    existing = {line.strip() for line in lines[start_idx + 1 : end_idx] if line.strip()}
+    kept: list[str] = []
+    seen_new: set[str] = set()
+    for line in new_content.replace("\r\n", "\n").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s in existing or s in seen_new:
+            continue
+        seen_new.add(s)
+        kept.append(line.rstrip())
+    return "\n".join(kept).strip()
+
+
+def find_latest_unconsolidated_log_section(
+    body: str,
+    *,
+    before_date: str,
+    consolidated_dates: set[str],
+    min_entries: int = 2,
+) -> tuple[str, str, int] | None:
+    """Find the most recent `## YYYY-MM-DD` section earlier than `before_date` needing consolidation.
+
+    Returns (date_str, section_body, entry_count) or None.
+    """
+    lines = body.replace("\r\n", "\n").splitlines()
+    sections: list[tuple[str, str, int]] = []
+    cur_date: str | None = None
+    cur_lines: list[str] = []
+
+    def _flush() -> None:
+        if cur_date is None:
+            return
+        if cur_date >= before_date or cur_date in consolidated_dates:
+            return
+        non_empty = [ln.rstrip() for ln in cur_lines if ln.strip()]
+        if len(non_empty) >= min_entries:
+            sections.append((cur_date, "\n".join(non_empty), len(non_empty)))
+
+    for ln in lines:
+        m = _LOG_DATE_SECTION_RE.match(ln.strip())
+        if m:
+            _flush()
+            cur_date = m.group(1)
+            cur_lines = []
+        elif ln.startswith("## "):
+            _flush()
+            cur_date = None
+            cur_lines = []
+        elif cur_date is not None:
+            cur_lines.append(ln)
+    _flush()
+
+    if not sections:
+        return None
+    sections.sort(key=lambda item: item[0], reverse=True)
+    return sections[0]
+
+
 def replace_single_line(
     body: str,
     section_title: str | None,

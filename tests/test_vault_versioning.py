@@ -448,3 +448,111 @@ def test_work_logs_auto_upsert_and_hidden_from_default_search(tmp_path: Path) ->
     day_text = day_read["documents"][0]["content"]
     assert "支付幂等锁改造" in day_text and "回调超时重试" in day_text
     assert "发布生产 v2.4" not in day_text
+
+
+def test_work_logs_cross_day_consolidation_and_dedup(tmp_path: Path) -> None:
+    vault_dir = tmp_path / "vault"
+    cfg = MirrorBrainConfig(vault_path=str(vault_dir))
+    svc = MirrorBrainService(cfg, vault_dir)
+
+    # Day 1: two entries + one verbatim duplicate
+    r1 = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-29",
+        content="- **法律评测中心（legal-eval-demo）**：完成 35 场实验并输出报告",
+    )
+    assert r1["ok"] and "pending_consolidation" not in r1
+
+    # Verbatim duplicate on same day is skipped cleanly without bumping version
+    r_dup = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-29",
+        content="- **法律评测中心（legal-eval-demo）**：完成 35 场实验并输出报告",
+    )
+    assert r_dup["ok"] and r_dup.get("deduplicated") is True
+    assert r_dup["version"] == r1["version"]
+
+    r2 = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-29",
+        content="- **legal-eval-demo（MR 合并）**：合入 MR !2 并同步 35 场实验报告",
+    )
+    assert r2["ok"] and "pending_consolidation" not in r2
+
+    # Day 2 (Window A): first write triggers pending_consolidation for 2026-12-29
+    r_day2_a = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-30",
+        content="- **legal-eval-demo**：落地通用低方差评估引擎",
+    )
+    assert r_day2_a["ok"]
+    pending = r_day2_a.get("pending_consolidation")
+    assert pending is not None
+    assert pending["id"] == "log-work-2026-12"
+    assert pending["section"] == "2026-12-29"
+    assert pending["entry_count"] == 2
+    assert "35 场实验" in pending["content"]
+
+    # Day 2 (Window B concurrent): active lease prevents duplicate consolidation prompt
+    r_day2_b = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-30",
+        content="- **hiray-harness**：排查云桌面预览白名单",
+    )
+    assert r_day2_b["ok"]
+    assert "pending_consolidation" not in r_day2_b
+
+    # Window A writes back consolidated 2026-12-29 with unified project label (allowed under lease)
+    r_cons = svc.write(
+        action="update",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-29",
+        content="- **legal-eval-demo**：完成 35 场实验并输出报告，经 MR !2 合入 main",
+    )
+    assert r_cons["ok"]
+    assert r_cons.get("consolidated_date") == "2026-12-29"
+
+    # Subsequent write on Day 2 (or after lease cleared) never re-prompts 2026-12-29
+    r_day2_c = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2026-12",
+        domain="work",
+        section="2026-12-30",
+        content="- **legal-eval-demo**：完成 thinking_token_budget 调优",
+    )
+    assert r_day2_c["ok"]
+    assert "pending_consolidation" not in r_day2_c
+
+    # Cross-month rollover: writing 2027-01-01 creates 2027-01.md and picks up unconsolidated 2026-12-30
+    r_jan = svc.write(
+        action="append_section",
+        category="_logs",
+        id="log-work-2027-01",
+        domain="work",
+        section="2027-01-01",
+        content="- **hiray-harness**：新年巡检正常",
+    )
+    assert r_jan["ok"]
+    jan_pending = r_jan.get("pending_consolidation")
+    assert jan_pending is not None
+    assert jan_pending["id"] == "log-work-2026-12"
+    assert jan_pending["section"] == "2026-12-30"
+    assert jan_pending["entry_count"] == 3

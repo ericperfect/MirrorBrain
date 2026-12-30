@@ -21,6 +21,7 @@ MirrorBrain ships a dedicated **`_logs/`** system folder designed to capture bri
 * **Only 12 files per year** (instead of 250 fragmented daily files).
 * **Hard-excluded from everyday chats**: `_logs/` never appears in `mirror_brief` (`index_map`), routine `mirror_search`, Hop-2 backlinks, or `trace_project`.
 * **Zero-error cross-month auto-creation**: Calling `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD", content=...)` on the 1st of a new month automatically creates `_logs/work/YYYY-MM.md` (and never overwrites if the monthly file already exists, even if `id` is omitted).
+* **Zero-cron cross-day auto-consolidation**: Exact duplicate lines on the same day are automatically skipped; on the first write of a new day (including across month boundaries), the server attaches `pending_consolidation` once (with a 5-minute concurrency lease) so the active AI silently deduplicates and merges the previous day's overlapping entries while preserving every distinct item & metric (raw history remains safely in Git).
 * **Human-editable anytime**: Open `_logs/work/2026-12.md` in Obsidian to add offline meetings, reviews, or coordination work that never happened in an AI chat.
 
 ---

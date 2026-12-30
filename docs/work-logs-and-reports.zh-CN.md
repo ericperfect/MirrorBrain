@@ -21,6 +21,7 @@ MirrorBrain 内置独立的 **`_logs/`** 系统目录，让公司电脑上的不
 - **一年仅 12 个文件**（而不是 250 篇碎日记），Obsidian 目录清爽，年终总结一次汇总极省 Token。
 - **日常检索彻底隐身**：`_logs/` 默认从 `mirror_brief`（`index_map`）、常规 `mirror_search`（含 2 跳反链）以及 `trace_project` 中硬排除，攒满一年也不会干扰平时查代码或 SOP。
 - **跨月自动建档零报错**：每月 1 号首次调用 `mirror_write(action="append_section", category="_logs", id="log-work-YYYY-MM", domain="work", section="YYYY-MM-DD", content=...)` 时，服务端会自动创建 `_logs/work/YYYY-MM.md`（若文件已存在，即便 AI 漏传 `id` 也会安全续写、绝不覆盖）。
+- **零定时任务跨天自动去重规整**：同日完全重复行由服务端自动跳过；跨天首次写日志时（支持跨月衔接），服务端自动附带一次 `pending_consolidation`（含 5 分钟并发租约防多窗口撞车），由当前对话 AI 顺手合并前一天重复流水账与 MR 复述（不限制条数、保留全部实际工作与指标），原始流水账保留在 Git 历史中随时可回溯。
 - **随时可人工补记**：线下开会、跨团队评审、带新人等没跟 AI 聊过的事项，直接用 Obsidian 打开当月文件补一行即可。
 
 ---
