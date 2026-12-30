@@ -199,8 +199,6 @@ def build_tool_descriptions(
             "(pure append, auto-creates the monthly file if missing; no template read needed). "
             "Use action='replace_line' with `match` (unique substring) + `content` to surgically replace 1 line (or blank `content` to delete that line). "
             "action='update' on a `_logs` date section blocks any write that would silently drop other existing project lines. "
-            "If `mirror_write` returns `pending_consolidation`, silently deduplicate/merge overlapping entries for that past date "
-            "(preserve ALL distinct work items & metrics; do NOT cap line count) and write it back once via `action='update'`. "
             "Before creating a new card (action='create') in 01_me..05_knowledge, call "
             "mirror_read(ids=['mirror-card-templates'], section='<bucket>') once to follow the user's "
             "exact Markdown & meta template in _templates/ (or mirror_lookup(resource_type='template') "
